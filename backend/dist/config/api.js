@@ -1,8 +1,9 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.API_URL = void 0;
-// src/config/api.ts
-const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-exports.API_URL = isLocal
-    ? 'http://localhost:3333'
-    : 'https://ninhoback.tamaralr.com.br';
+exports.ADMIN_URL = exports.FRONTEND_URL = exports.API_URL = void 0;
+const PORT = Number(process.env.PORT) || 3333;
+exports.API_URL = process.env.API_URL ||
+    process.env.BACKEND_URL ||
+    `http://localhost:${PORT}`;
+exports.FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:5173';
+exports.ADMIN_URL = process.env.ADMIN_URL || 'http://localhost:5174';

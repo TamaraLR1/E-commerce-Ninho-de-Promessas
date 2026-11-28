@@ -11,7 +11,11 @@ const mpAccessToken =
   'APP_USR-6241648762325115-101109-22bbdb4d167baad86cf6c9f6f2776dc8-3529610690';
 const client = new MercadoPagoConfig({ accessToken: mpAccessToken });
 const paymentClient = new Payment(client);
-const BACKEND_URL = process.env.BACKEND_URL || 'https://ninhoback.tamaralr.com.br';
+const BACKEND_URL = (
+  process.env.BACKEND_URL ||
+  process.env.API_URL ||
+  `http://localhost:${Number(process.env.PORT) || 3333}`
+).replace(/\/+$/, '');
 
 async function enfileirarNfeAssincrona(pedidoId: string, origem: string) {
   try {
@@ -32,8 +36,8 @@ function valorCaractereCnpjMp(char: string): number {
 }
 
 /**
- * Preserva o documento original no pedido/NF-e, mas gera CPF (11 dígitos) ou
- * CNPJ numérico (14 dígitos) para o campo identification do Mercado Pago.
+- Preserva o documento original no pedido/NF-e, mas gera CPF (11 dígitos) ou
+- CNPJ numérico (14 dígitos) para o campo identification do Mercado Pago.
  */
 function resolverIdentificacaoMercadoPago(
   isCnpj: boolean,

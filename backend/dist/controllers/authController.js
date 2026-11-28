@@ -4,8 +4,10 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.AuthController = void 0;
+const crypto_1 = __importDefault(require("crypto"));
 const bcryptjs_1 = __importDefault(require("bcryptjs"));
 const jsonwebtoken_1 = __importDefault(require("jsonwebtoken"));
+const nodemailer_1 = __importDefault(require("nodemailer"));
 const prisma_1 = require("../lib/prisma");
 const documento_1 = require("../utils/documento");
 const UFS_VALIDAS = new Set([
@@ -42,6 +44,38 @@ function validarCpf(cpfRaw) {
 function validarTelefone(telRaw) {
     const digits = onlyDigits(telRaw);
     return digits.length === 10 || digits.length === 11;
+}
+function gerarTokenRecuperacao() {
+    const tokenPuro = crypto_1.default.randomBytes(32).toString('hex');
+    const tokenHash = crypto_1.default.createHash('sha256').update(tokenPuro).digest('hex');
+    const expiresAt = new Date(Date.now() + 30 * 60 * 1000); // 30 minutos
+    return { tokenPuro, tokenHash, expiresAt };
+}
+async function enviarEmailRecuperacaoSenha(destinatario, nome, link) {
+    const transporter = nodemailer_1.default.createTransport({
+        host: process.env.SMTP_HOST,
+        port: Number(process.env.SMTP_PORT || 587),
+        secure: process.env.SMTP_SECURE === 'true',
+        auth: {
+            user: process.env.SMTP_USER,
+            pass: process.env.SMTP_PASS,
+        },
+    });
+    const remetente = process.env.MAIL_FROM || process.env.SMTP_USER;
+    await transporter.sendMail({
+        from: remetente,
+        to: destinatario,
+        subject: 'Recuperação de senha - Ninho de Promessas',
+        html: `
+      <div style="font-family: Arial, sans-serif; line-height: 1.5; color: #222;">
+        <p>Olá, ${nome}!</p>
+        <p>Recebemos uma solicitação para redefinir a senha da sua conta.</p>
+        <p>Clique no link abaixo para criar uma nova senha (válido por 30 minutos):</p>
+        <p><a href="${link}">${link}</a></p>
+        <p>Se você não solicitou a alteração, ignore este e-mail.</p>
+      </div>
+    `,
+    });
 }
 class AuthController {
     async register(req, res) {
@@ -230,6 +264,98 @@ class AuthController {
     async logout(req, res) {
         res.clearCookie('token');
         return res.json({ message: 'Logout realizado com sucesso.' });
+    }
+    async forgotPassword(req, res) {
+        const emailLimpo = cleanText(req.body?.email).toLowerCase();
+        if (!emailLimpo) {
+            return res.status(400).json({ error: 'Informe o seu e-mail.' });
+        }
+        const respostaPadrao = {
+            message: 'Se este e-mail estiver cadastrado, enviaremos um link para redefinir sua senha.',
+        };
+        try {
+            const user = await prisma_1.prisma.user.findUnique({
+                where: { email: emailLimpo },
+                select: { id: true, nome: true, email: true },
+            });
+            if (!user) {
+                return res.status(200).json(respostaPadrao);
+            }
+            const { tokenPuro, tokenHash, expiresAt } = gerarTokenRecuperacao();
+            await prisma_1.prisma.$transaction([
+                prisma_1.prisma.passwordResetToken.updateMany({
+                    where: { userId: user.id, usedAt: null },
+                    data: { usedAt: new Date() },
+                }),
+                prisma_1.prisma.passwordResetToken.create({
+                    data: {
+                        userId: user.id,
+                        tokenHash,
+                        expiresAt,
+                    },
+                }),
+            ]);
+            const originHeader = typeof req.headers.origin === 'string' && req.headers.origin.trim()
+                ? req.headers.origin.trim()
+                : '';
+            const frontendUrl = (process.env.FRONTEND_URL ||
+                originHeader ||
+                'http://localhost:5173').replace(/\/+$/, '');
+            const linkRecuperacao = `${frontendUrl}/redefinir-senha?token=${tokenPuro}`;
+            await enviarEmailRecuperacaoSenha(user.email, user.nome, linkRecuperacao);
+            return res.status(200).json(respostaPadrao);
+        }
+        catch (error) {
+            console.error('Erro ao solicitar recuperação de senha:', error);
+            return res.status(500).json({ error: 'Erro interno ao processar a solicitação de recuperação de senha.' });
+        }
+    }
+    async resetPassword(req, res) {
+        const tokenLimpo = cleanText(req.body?.token);
+        const novaSenha = typeof req.body?.novaSenha === 'string' ? req.body.novaSenha : '';
+        const confirmarSenha = req.body?.confirmarSenha;
+        if (!tokenLimpo) {
+            return res.status(400).json({ error: 'Token de recuperação ausente ou inválido.' });
+        }
+        if (!novaSenha || novaSenha.length < 8) {
+            return res.status(400).json({ error: 'A nova senha deve ter no mínimo 8 dígitos.' });
+        }
+        if (confirmarSenha !== undefined && novaSenha !== confirmarSenha) {
+            return res.status(400).json({ error: 'As senhas não conferem.' });
+        }
+        try {
+            const tokenHash = crypto_1.default.createHash('sha256').update(tokenLimpo).digest('hex');
+            const registroToken = await prisma_1.prisma.passwordResetToken.findUnique({
+                where: { tokenHash },
+            });
+            if (!registroToken || registroToken.usedAt || registroToken.expiresAt <= new Date()) {
+                return res.status(400).json({ error: 'Este link de recuperação é inválido ou já expirou.' });
+            }
+            const senhaHash = await bcryptjs_1.default.hash(novaSenha, 8);
+            await prisma_1.prisma.$transaction([
+                prisma_1.prisma.user.update({
+                    where: { id: registroToken.userId },
+                    data: { senhaHash },
+                }),
+                prisma_1.prisma.passwordResetToken.update({
+                    where: { id: registroToken.id },
+                    data: { usedAt: new Date() },
+                }),
+                prisma_1.prisma.passwordResetToken.updateMany({
+                    where: {
+                        userId: registroToken.userId,
+                        usedAt: null,
+                        id: { not: registroToken.id },
+                    },
+                    data: { usedAt: new Date() },
+                }),
+            ]);
+            return res.json({ message: 'Senha redefinida com sucesso! Você já pode fazer login.' });
+        }
+        catch (error) {
+            console.error('Erro ao redefinir senha:', error);
+            return res.status(500).json({ error: 'Erro interno ao redefinir a senha.' });
+        }
     }
     async getProfile(req, res) {
         try {

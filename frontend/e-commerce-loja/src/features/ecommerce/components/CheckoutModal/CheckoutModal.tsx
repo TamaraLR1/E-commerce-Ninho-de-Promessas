@@ -10,10 +10,48 @@ import {
   formatarCpf,
 } from '../../../../utils/documento';
 
-const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-const API_URL = isLocal
-  ? 'http://localhost:3333'
-  : 'https://ninhoback.tamaralr.com.br';
+const isDev = import.meta.env.VITE_APP_ENV === 'development';
+
+const RAW_API_URL: string =
+  (isDev ? import.meta.env.VITE_API_URL_DEV : import.meta.env.VITE_API_URL) ||
+  import.meta.env.VITE_API_URL ||
+  'https://api.ninhodepromessas.com.br';
+
+const ASSETS_BASE_URL: string = RAW_API_URL.replace(/\/+$/, '').replace(/\/api$/, '');
+const API_URL: string = `${ASSETS_BASE_URL}/api`;
+
+const getImageUrl = (url?: string | null) => {
+  if (!url) return '';
+  if (url.startsWith('blob:') || url.startsWith('data:')) return url;
+
+  let finalUrl = url;
+
+  if (
+    finalUrl.includes('localhost:3333') ||
+    finalUrl.includes('127.0.0.1:3333') ||
+    finalUrl.includes('ninhoback.tamaralr.com.br') ||
+    finalUrl.includes('tamaralr.com.br')
+  ) {
+    try {
+      const parsed = new URL(finalUrl);
+      finalUrl = `${ASSETS_BASE_URL}${parsed.pathname}${parsed.search}`;
+    } catch {
+      const relativePath = finalUrl.replace(
+        /^https?:\/\/(localhost:3333|127\.0\.0\.1:3333|ninhoback\.tamaralr\.com\.br|tamaralr\.com\.br)/,
+        ''
+      );
+      finalUrl = `${ASSETS_BASE_URL}${relativePath.startsWith('/') ? '' : '/'}${relativePath}`;
+    }
+  } else if (!finalUrl.startsWith('http://') && !finalUrl.startsWith('https://')) {
+    finalUrl = `${ASSETS_BASE_URL}${finalUrl.startsWith('/') ? '' : '/'}${finalUrl}`;
+  }
+
+  if (typeof window !== 'undefined' && window.location.protocol === 'https:') {
+    return finalUrl.replace(/^http:\/\//, 'https://');
+  }
+
+  return finalUrl;
+};
 
 const MP_PUBLIC_KEY =
   import.meta.env.VITE_MERCADOPAGO_PUBLIC_KEY ||
@@ -113,7 +151,7 @@ function extrairIdsItem(item: any) {
       : quantidade > 0
       ? Number((Number(item?.totalItem || 0) / quantidade).toFixed(2))
       : Number(item?.preco || 0);
-  const imagemUrl =
+  const imagemBruta =
     item?.imagemUrl ||
     item?.imagem ||
     item?.produto?.imagens?.[0]?.url ||
@@ -125,7 +163,7 @@ function extrairIdsItem(item: any) {
     tamanhoId,
     corId,
     nome: item?.nome || item?.nomeProduto || item?.produto?.nome || item?.product?.nome || 'Produto',
-    imagemUrl,
+    imagemUrl: getImageUrl(imagemBruta),
     precoUnitario,
     quantidade,
   };
@@ -149,14 +187,14 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
       const buscarPedidoOriginal = async () => {
         try {
           setCarregandoRefazer(true);
-          const res = await axios.get(`${API_URL}/api/pedidos/${pedidoIdRefazer}`, { withCredentials: true });
+          const res = await axios.get(`${API_URL}/pedidos/${pedidoIdRefazer}`, { withCredentials: true });
           if (res.data && res.data.itens) {
             const itensFormatados = res.data.itens.map((i: any) => ({
               produtoId: i.produtoId || i.produto?.id,
               tamanhoId: i.tamanhoId || i.tamanho?.id,
               corId: i.corId || i.cor?.id,
               nome: i.produto?.nome || i.nomeProduto || 'Produto',
-              imagemUrl: i.produto?.imagens?.[0]?.url || i.imagemUrl || '',
+              imagemUrl: getImageUrl(i.produto?.imagens?.[0]?.url || i.imagemUrl || ''),
               quantidade: i.quantidade,
               precoUnitario: Number(i.precoUnitario),
               totalItem: Number(i.precoUnitario) * Number(i.quantidade),
@@ -310,7 +348,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
   useEffect(() => {
     const carregarPerfilUsuario = async () => {
       try {
-        const res = await axios.get(`${API_URL}/api/perfil`, {
+        const res = await axios.get(`${API_URL}/perfil`, {
           withCredentials: true,
         });
 
@@ -426,7 +464,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
       setErroCupom('');
 
       const response = await axios.post(
-        `${API_URL}/api/cupons/validar`,
+        `${API_URL}/cupons/validar`,
         {
           codigo: codigoCupomInput.trim().toUpperCase(),
           clienteId: clienteLogadoId,
@@ -513,7 +551,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
       setQuantidadesReferenciaEtapa3(mapaReferencia);
 
       const res = await axios.post(
-        `${API_URL}/api/checkout/conferir-estoque`,
+        `${API_URL}/checkout/conferir-estoque`,
         {
           items: payloadItems.map(({ quantidadeReferencia, ...rest }) => rest),
           pedidoParaRefazerId: pedidoIdRefazer || null,
@@ -529,7 +567,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
 
             return {
               ...c,
-              imagemUrl: c.imagemUrl || payloadItems[idx]?.imagemUrl || '',
+              imagemUrl: getImageUrl(c.imagemUrl || payloadItems[idx]?.imagemUrl || ''),
               quantidadeSolicitada: qtdRef,
               status: foiReduzidoAntesOuAgora ? 'QUANTIDADE_AJUSTADA' : c.status,
               motivo:
@@ -560,7 +598,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
             tamanhoId: c.tamanhoId,
             corId: c.corId,
             nome: c.nome,
-            imagemUrl: c.imagemUrl || '',
+            imagemUrl: getImageUrl(c.imagemUrl || ''),
             precoUnitario: c.precoUnitario,
             quantidade: c.quantidadeAprovada,
             totalItem: Number((c.quantidadeAprovada * c.precoUnitario).toFixed(2)),
@@ -670,7 +708,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
             tamanhoId: c.tamanhoId,
             corId: c.corId,
             nome: c.nome,
-            imagemUrl: c.imagemUrl || '',
+            imagemUrl: getImageUrl(c.imagemUrl || ''),
             precoUnitario: c.precoUnitario,
             quantidade: c.quantidadeAprovada,
             totalItem: Number((c.quantidadeAprovada * c.precoUnitario).toFixed(2)),
@@ -706,7 +744,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
         tamanhoId: c.tamanhoId,
         corId: c.corId,
         nome: c.nome,
-        imagemUrl: c.imagemUrl || '',
+        imagemUrl: getImageUrl(c.imagemUrl || ''),
         precoUnitario: c.precoUnitario,
         quantidade: c.quantidadeAprovada,
         totalItem: Number((c.quantidadeAprovada * c.precoUnitario).toFixed(2)),
@@ -761,7 +799,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
     setSalvandoEnderecoFiscal(true);
     try {
       const res = await axios.put(
-        `${API_URL}/api/empresa/endereco-fiscal`,
+        `${API_URL}/empresa/endereco-fiscal`,
         {
           destinatario:
             faturarParaEmpresa && empresaUsuario?.razaoSocial
@@ -821,7 +859,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
       });
 
       const res = await axios.post(
-        `${API_URL}/api/frete/calcular`,
+        `${API_URL}/frete/calcular`,
         {
           cepDestino: cepLimpo,
           itens: produtosParaEnvio,
@@ -868,7 +906,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
               tamanhoId: c.tamanhoId,
               corId: c.corId,
               nome: c.nome,
-              imagemUrl: c.imagemUrl || '',
+              imagemUrl: getImageUrl(c.imagemUrl || ''),
               precoUnitario: c.precoUnitario,
               quantidade: c.quantidadeAprovada,
             }))
@@ -914,7 +952,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
       const enderecoFiscalIdEnvio = await resolverEnderecoFiscalIdParaEnvio();
       const usarPJ = Boolean(faturarParaEmpresa && empresaUsuario);
 
-      const endpoint = `${API_URL}/api/pagamento`;
+      const endpoint = `${API_URL}/pagamento`;
 
       const itemsFormatados = itensEnvioBase.map((item) => {
         const dados = extrairIdsItem(item);
@@ -1134,7 +1172,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
                 <h3>📍 Etapa 1: Endereço de Entrega</h3>
 
                 {empresaUsuario && (
-                  <div className={styles.couponBox} style={{ marginBottom: '1rem' }}>
+                  <div className={`${styles.couponBox} ${styles.billingSectionSpacing}`}>
                     <label className={styles.couponLabel}>🧾 Faturamento / Nota Fiscal (NF-e)</label>
                     <div className={styles.formRow}>
                       <label className={styles.shippingCard}>
@@ -1256,8 +1294,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
                   </div>
                 </div>
 
-                <div className={styles.couponBox} style={{ marginTop: '0.75rem' }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.9rem' }}>
+                <div className={`${styles.couponBox} ${styles.fiscalToggleSpacing}`}>
+                  <label className={styles.fiscalToggleLabel}>
                     <input
                       type="checkbox"
                       checked={usarOutroEnderecoFiscal}
@@ -1273,7 +1311,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
                   </label>
 
                   {usarOutroEnderecoFiscal && (
-                    <div style={{ marginTop: '0.75rem' }}>
+                    <div className={styles.fiscalSelectorSpacing}>
                       {enderecosFiscaisSalvos.length > 0 && (
                         <div className={styles.inputGroup}>
                           <label>Endereço fiscal salvo</label>
@@ -1617,6 +1655,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
                             (Number(itemConf.precoUnitario || 0) * Number(itemConf.quantidadeSolicitada || 0)).toFixed(2)
                           );
 
+                          const srcImagemItem = getImageUrl(itemConf.imagemUrl);
+
                           return (
                             <li
                               key={`${itemConf.produtoId}-${itemConf.tamanhoId || ''}-${itemConf.corId || ''}-${idx}`}
@@ -1629,9 +1669,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
                               }`}
                             >
                               <div className={styles.reviewItemLeft}>
-                                {itemConf.imagemUrl ? (
+                                {srcImagemItem ? (
                                   <img
-                                    src={itemConf.imagemUrl}
+                                    src={srcImagemItem}
                                     alt={itemConf.nome}
                                     className={`${styles.reviewThumb} ${isEsgotado ? styles.reviewThumbSoldOut : ''}`}
                                   />

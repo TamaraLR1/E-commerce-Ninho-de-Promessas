@@ -11,8 +11,12 @@ const mpAccessToken =
 const client = new MercadoPagoConfig({ accessToken: mpAccessToken });
 const paymentClient = new Payment(client);
 
-// URL base do Backend em produção para o Webhook
-const BACKEND_URL = process.env.BACKEND_URL || 'https://ninhoback.tamaralr.com.br';
+// URL base do Backend para o Webhook
+const BACKEND_URL = (
+  process.env.BACKEND_URL ||
+  process.env.API_URL ||
+  `http://localhost:${Number(process.env.PORT) || 3333}`
+).replace(/\/+$/, '');
 
 async function enfileirarNfeAssincrona(pedidoId: string, origem: string) {
   try {
@@ -58,8 +62,8 @@ function valorCaractereCnpjMp(char: string): number {
 }
 
 /**
- * Mantém o CNPJ alfanumérico intacto no banco/NF-e, mas gera 14 dígitos
- * numéricos para o campo payer.identification exigido pelo Mercado Pago.
+- Mantém o CNPJ alfanumérico intacto no banco/NF-e, mas gera 14 dígitos
+- numéricos para o campo payer.identification exigido pelo Mercado Pago.
  */
 function resolverDocumentoParaMercadoPago(
   usarPJ: boolean,

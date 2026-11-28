@@ -222,3 +222,5 @@
   border-radius: 8px;
   z-index: 1000;
 }
+
+.sizeDisabled { opacity: 0.4; cursor: not-allowed; }

@@ -357,25 +357,54 @@ export const AdminDashboard: React.FC = () => {
   const [loadingMovimentacao, setLoadingMovimentacao] = useState<{ [key: string]: boolean }>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  // Seleciona automaticamente entre DEV e PROD conforme VITE_APP_ENV no .env
   const API_URL = (() => {
-    if (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_URL) {
-      return import.meta.env.VITE_API_URL;
+    if (typeof import.meta !== 'undefined' && import.meta.env) {
+      const envMode = import.meta.env.VITE_APP_ENV;
+      if (envMode === 'development' && import.meta.env.VITE_API_URL_DEV) {
+        return import.meta.env.VITE_API_URL_DEV;
+      }
+      if (import.meta.env.VITE_API_URL) {
+        return import.meta.env.VITE_API_URL;
+      }
     }
     if (typeof window !== 'undefined') {
       const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
       return isLocalhost
         ? 'http://localhost:3333/api'
-        : 'https://ninhoback.tamaralr.com.br/api';
+        : 'https://api.ninhodepromessas.com.br/api';
     }
-    return 'https://ninhoback.tamaralr.com.br/api';
+    return 'https://api.ninhodepromessas.com.br/api';
   })();
 
-  const SOCKET_URL = (() => {
-    if (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SOCKET_URL) {
-      return import.meta.env.VITE_SOCKET_URL;
+  const SOCKET_URL = API_URL.replace(/\/api\/?$/, '');
+
+  const resolveImageUrl = (url?: string): string => {
+    if (!url) return '';
+    if (url.startsWith('blob:') || url.startsWith('data:')) return url;
+
+    if (url.includes('ninhoback.tamaralr.com.br') || url.includes('tamaralr.com.br')) {
+      try {
+        const parsed = new URL(url);
+        return `${SOCKET_URL}${parsed.pathname}${parsed.search}`;
+      } catch {
+        const idx = url.indexOf('/uploads/');
+        if (idx !== -1) {
+          return `${SOCKET_URL}${url.slice(idx)}`;
+        }
+      }
     }
-    return API_URL.replace(/\/api\/?$/, '');
-  })();
+
+    if (url.startsWith('/')) {
+      return `${SOCKET_URL}${url}`;
+    }
+
+    if (url.startsWith('uploads/')) {
+      return `${SOCKET_URL}/${url}`;
+    }
+
+    return url;
+  };
 
   useEffect(() => {
     const newSocket = ioClient(SOCKET_URL, {
@@ -794,7 +823,9 @@ export const AdminDashboard: React.FC = () => {
             gender: p.genero || 'Unissex',
             ncm: p.ncm || NCM_PADRAO,
             description: p.descricao || '',
-            images: p.imagens && p.imagens.length > 0 ? p.imagens.map((img: any) => img.url) : ['https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?q=80&w=200'],
+            images: p.imagens && p.imagens.length > 0
+              ? p.imagens.map((img: any) => resolveImageUrl(img.url))
+              : ['https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?q=80&w=200'],
             rawImages: p.imagens || [],
             originalPrice: Number(p.preco),
             isVisible: p.isVisible !== undefined ? Boolean(p.isVisible) : true,
@@ -1408,7 +1439,7 @@ export const AdminDashboard: React.FC = () => {
         ?.sort((a: any, b: any) => (a.ordem ?? 0) - (b.ordem ?? 0))
         ?.map((img: any) => ({
           type: 'url' as const,
-          url: img.url
+          url: resolveImageUrl(img.url)
         })) || [];
 
       initialColorImagesMap[cId] = imgsDaCor;
@@ -2819,7 +2850,7 @@ export const AdminDashboard: React.FC = () => {
                         {selectedOrderDetails.itens?.map((item, idx) => {
                           const nomeProd = item.nomeProduto || item.produtoNome || 'Produto sem nome';
                           const produtoRelacionado = products.find(p => p.name === nomeProd || p.id === (item as any).produtoId);
-                          const imagemCapa = item.imagemUrl || produtoRelacionado?.images[0] || 'https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?q=80&w=200';
+                          const imagemCapa = resolveImageUrl(item.imagemUrl || produtoRelacionado?.images[0] || 'https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?q=80&w=200');
                           const produtoIdExibicao = item.produtoId || produtoRelacionado?.id || '—';
                           const tamanhoExibicao = item.tamanho || item.tamanhoNome || 'Único';
 
@@ -2889,7 +2920,7 @@ export const AdminDashboard: React.FC = () => {
                               {renderBadgeStatusPedido(hist.status as Pedido['status'])}
                               {hist.observacao && (
                                 <span style={{ color: '#475569', fontStyle: 'italic', overflowWrap: 'anywhere' }}>
-                                  - {hist.observacao}
+- {hist.observacao}
                                 </span>
                               )}
                             </div>
@@ -3137,7 +3168,7 @@ export const AdminDashboard: React.FC = () => {
                 {selectedColors.length > 0 && (
                   <div className={styles.colorStockConfigCard}>
                     <label className={styles.colorStockTitle}>
-                      2. Configuração de Tamanhos e Imagens por Cor
+2. Configuração de Tamanhos e Imagens por Cor
                     </label>
                     <p className={styles.colorStockSubtitle}>
                       Insira de 1 a 6 fotos para cada cor. Arraste e solte as miniaturas para alterar a ordem (a 1ª da esquerda é a Capa).
@@ -3276,7 +3307,7 @@ export const AdminDashboard: React.FC = () => {
                                         {isChecked && (!editingProductId || !itemJaExistia) && (
                                           <div className={styles.initialStockBoxGroup}>
                                             <label className={styles.initialStockLabel} style={{ color: '#dc2626', fontWeight: 'bold' }}>
-                                              * Estoque Inicial (Mínimo 1):
+- Estoque Inicial (Mínimo 1):
                                             </label>
                                             <input
                                               type="number"
@@ -3779,7 +3810,7 @@ export const AdminDashboard: React.FC = () => {
                   <div className={styles.searchFeedbackBox}>
                     {matchedProductForOffer ? (
                       <div className={styles.productMatchDetail}>
-                        <img src={matchedProductForOffer.images[0]} alt="" className={styles.matchThumb} />
+                        <img src={resolveImageUrl(matchedProductForOffer.images[0])} alt="" className={styles.matchThumb} />
                         <div>
                           <p className={styles.matchName}><strong>{matchedProductForOffer.name}</strong></p>
                           <p className={styles.matchPrice}>Preço Tabela: R$ {matchedProductForOffer.originalPrice.toFixed(2)}</p>
@@ -3939,7 +3970,7 @@ export const AdminDashboard: React.FC = () => {
                       </div>
 
                       <div className={styles.carouselContainer} style={{ position: 'relative' }}>
-                        <img src={prod.images[0]} alt="" className={styles.catalogCardImage} />
+                        <img src={resolveImageUrl(prod.images[0])} alt="" className={styles.catalogCardImage} />
 
                         {isDesativado && (
                           <span className={styles.badgeDisabledProduct}>
@@ -4079,8 +4110,8 @@ export const AdminDashboard: React.FC = () => {
                         }) || [];
 
                         const imagensOrdenadasDaCor = [...imagensDaCor].sort((a: any, b: any) => (a.ordem ?? 0) - (b.ordem ?? 0));
-                        const listaImagensParaExibir = imagensOrdenadasDaCor.length > 0 ? imagensOrdenadasDaCor.map((img: any) => img.url) : selectedProductDetails.images;
-                        const imagemAtualUrl = listaImagensParaExibir[activeImageIndex] || listaImagensParaExibir[0] || selectedProductDetails.images[0];
+                        const listaImagensParaExibir = imagensOrdenadasDaCor.length > 0 ? imagensOrdenadasDaCor.map((img: any) => resolveImageUrl(img.url)) : selectedProductDetails.images.map((u: string) => resolveImageUrl(u));
+                        const imagemAtualUrl = listaImagensParaExibir[activeImageIndex] || listaImagensParaExibir[0] || resolveImageUrl(selectedProductDetails.images[0]);
 
                         return (
                           <div>
@@ -4379,7 +4410,7 @@ export const AdminDashboard: React.FC = () => {
                         )}
 
                         <div className={styles.stockProductHeaderInfo}>
-                          <img src={prod.images[0]} alt="" className={styles.stockProductThumb} />
+                          <img src={resolveImageUrl(prod.images[0])} alt="" className={styles.stockProductThumb} />
                           <div>
                             <h4 className={styles.stockProductTitleHeading}>{prod.name}</h4>
                             <span className={styles.stockProductSubtitleSpan}>ID: {prod.id} | Categoria: {prod.category}</span>

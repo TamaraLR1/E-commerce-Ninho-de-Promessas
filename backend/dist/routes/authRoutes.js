@@ -10,5 +10,7 @@ const authController = new authController_1.AuthController();
 router.post('/register', authController.register);
 router.post('/login', authController.login);
 router.post('/logout', authController.logout);
+router.post('/forgot-password', authController.forgotPassword);
+router.post('/reset-password', authController.resetPassword);
 router.get('/perfil', auth_1.authMiddleware, authController.getProfile);
 router.put('/perfil', auth_1.authMiddleware, authController.updateProfile);

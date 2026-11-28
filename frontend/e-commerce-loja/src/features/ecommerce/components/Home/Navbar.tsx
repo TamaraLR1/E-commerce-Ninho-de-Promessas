@@ -27,11 +27,18 @@ export const Navbar: React.FC<NavbarProps> = ({
   onSelectCategory,
   searchTerm,
   onSearchChange,
-  onOpenCart
+  onOpenCart,
 }) => {
   const navigate = useNavigate();
   const { quantidadeTotal } = useCart();
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
+
+  const primeiroNome = user?.nome ? String(user.nome).trim().split(' ')[0] : 'Cliente';
+
+  const handleSelecionarCategoria = (nomeCategoria: string) => {
+    onSelectCategory(nomeCategoria);
+    setIsDropdownOpen(false);
+  };
 
   return (
     <header>
@@ -50,23 +57,50 @@ export const Navbar: React.FC<NavbarProps> = ({
         </div>
 
         {/* Logo Centralizada */}
-        <div className={styles.logo} onClick={() => navigate('/')}>
+        <div
+          className={styles.logo}
+          onClick={() => {
+            setIsDropdownOpen(false);
+            navigate('/');
+          }}
+        >
           Ninho de Promessas
         </div>
 
         {/* Ações de Conta e Carrinho */}
         <div className={styles.userActions}>
           {user ? (
-            <button className={styles.iconButton} onClick={() => navigate('/perfil')}>
-              👤 Olá, {user.nome.split(' ')[0]}
+            <button
+              type="button"
+              className={styles.iconButton}
+              onClick={() => {
+                setIsDropdownOpen(false);
+                navigate('/perfil');
+              }}
+            >
+              👤 Olá, {primeiroNome}
             </button>
           ) : (
-            <button className={styles.loginButton} onClick={() => navigate('/login')}>
+            <button
+              type="button"
+              className={styles.loginButton}
+              onClick={() => {
+                setIsDropdownOpen(false);
+                navigate('/login');
+              }}
+            >
               Entrar
             </button>
           )}
 
-          <button className={styles.iconButton} onClick={onOpenCart}>
+          <button
+            type="button"
+            className={styles.iconButton}
+            onClick={() => {
+              setIsDropdownOpen(false);
+              onOpenCart();
+            }}
+          >
             🛒 ({quantidadeTotal})
           </button>
         </div>
@@ -75,26 +109,29 @@ export const Navbar: React.FC<NavbarProps> = ({
       {/* Linha Inferior: Botão de Categorias Dropdown e Atalhos */}
       <div className={styles.headerBottom}>
         <div className={styles.categoryDropdownWrapper}>
-          <button 
+          <button
+            type="button"
             className={styles.categoryDropdownButton}
-            onClick={() => setIsDropdownOpen(!isDropdownOpen)}
+            onClick={() => setIsDropdownOpen((prev) => !prev)}
           >
             📂 Categorias ▼
           </button>
 
           {isDropdownOpen && (
             <div className={styles.dropdownContent}>
-              <button 
-                className={styles.dropdownItem} 
-                onClick={() => { onSelectCategory('Todos'); setIsDropdownOpen(false); }}
+              <button
+                type="button"
+                className={styles.dropdownItem}
+                onClick={() => handleSelecionarCategoria('Todos')}
               >
                 Todos
               </button>
               {categories.map((cat) => (
                 <button
                   key={cat.id}
+                  type="button"
                   className={styles.dropdownItem}
-                  onClick={() => { onSelectCategory(cat.nome); setIsDropdownOpen(false); }}
+                  onClick={() => handleSelecionarCategoria(cat.nome)}
                 >
                   {cat.nome}
                 </button>
@@ -104,8 +141,8 @@ export const Navbar: React.FC<NavbarProps> = ({
         </div>
 
         {/* Atalhos rápidos opcionais na barra */}
-        <div style={{ display: 'flex', gap: '10px', overflowX: 'auto' }}>
-          <span style={{ fontSize: '0.85rem', color: '#666', alignSelf: 'center' }}>
+        <div className={styles.activeCategoryBar}>
+          <span className={styles.activeCategoryText}>
             Categoria ativa: <strong>{selectedCategory}</strong>
           </span>
         </div>

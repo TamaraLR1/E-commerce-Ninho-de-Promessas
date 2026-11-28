@@ -1,13 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import styles from './CupomManager.module.css';
 
 interface Cupom {
   id: string;
   codigo: string;
   tipo: 'PERCENTUAL' | 'FIXO';
-  valor: number;
+  valor: number | string;
   isPrimeiraCompra: boolean;
-  dataValidade?: string;
+  dataValidade?: string | null;
   ativo: boolean;
 }
 
@@ -24,42 +24,54 @@ export const CupomManager: React.FC<CupomManagerProps> = ({ apiUrl }) => {
   const [dataValidade, setDataValidade] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const carregarCupons = async () => {
+  const carregarCupons = useCallback(async () => {
     try {
       const response = await fetch(`${apiUrl}/cupons`, { credentials: 'include' });
       if (response.ok) {
         const data = await response.json();
-        setCupons(data);
+        setCupons(Array.isArray(data) ? data : []);
       }
     } catch (err) {
       console.error('Erro ao carregar cupons', err);
     }
-  };
+  }, [apiUrl]);
 
   useEffect(() => {
     carregarCupons();
-  }, []);
+  }, [carregarCupons]);
 
   const handleSalvarCupom = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!codigo || !valor) {
-      alert('Preencha o código e o valor do cupom.');
+    const codigoLimpo = codigo.toUpperCase().trim();
+    const valorNumerico = Number(valor);
+
+    if (!codigoLimpo || !valor || isNaN(valorNumerico) || valorNumerico <= 0) {
+      alert('Preencha um código e um valor válido maior que zero.');
+      return;
+    }
+
+    if (tipo === 'PERCENTUAL' && valorNumerico > 100) {
+      alert('O desconto percentual não pode ultrapassar 100%.');
       return;
     }
 
     setLoading(true);
 
     try {
+      const validadeIso = dataValidade
+        ? new Date(`${dataValidade}T23:59:59.999`).toISOString()
+        : null;
+
       const response = await fetch(`${apiUrl}/cupons`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({
-          codigo: codigo.toUpperCase().trim(),
+          codigo: codigoLimpo,
           tipo,
-          valor: Number(valor),
+          valor: valorNumerico,
           isPrimeiraCompra,
-          dataValidade: dataValidade ? new Date(dataValidade).toISOString() : null,
+          dataValidade: validadeIso,
         }),
       });
 
@@ -71,7 +83,7 @@ export const CupomManager: React.FC<CupomManagerProps> = ({ apiUrl }) => {
       setValor('');
       setIsPrimeiraCompra(false);
       setDataValidade('');
-      carregarCupons();
+      await carregarCupons();
     } catch (err: any) {
       alert(err.message || 'Erro ao conectar com o servidor.');
     } finally {
@@ -88,11 +100,22 @@ export const CupomManager: React.FC<CupomManagerProps> = ({ apiUrl }) => {
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || 'Erro ao alterar status.');
 
-      alert(data.message);
-      carregarCupons();
+      alert(data.message || 'Status do cupom atualizado!');
+      await carregarCupons();
     } catch (err: any) {
       alert(err.message || 'Erro ao conectar com o servidor.');
     }
+  };
+
+  const formatarValidade = (dataValidade?: string | null) => {
+    if (!dataValidade) return 'Sem prazo';
+    const matchDia = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dataValidade.trim());
+    if (matchDia) {
+      return `${matchDia[3]}/${matchDia[2]}/${matchDia[1]}`;
+    }
+    const parsed = new Date(dataValidade);
+    if (isNaN(parsed.getTime())) return 'Sem prazo';
+    return parsed.toLocaleDateString('pt-BR');
   };
 
   return (
@@ -107,18 +130,18 @@ export const CupomManager: React.FC<CupomManagerProps> = ({ apiUrl }) => {
           <div className={styles.gridContainerPrice}>
             <div className={styles.group}>
               <label>Código do Cupom</label>
-              <input 
-                type="text" 
-                value={codigo} 
-                onChange={e => setCodigo(e.target.value)} 
-                placeholder="Ex: PRIMEIRACOMPRA ou VERAO2026" 
-                required 
+              <input
+                type="text"
+                value={codigo}
+                onChange={e => setCodigo(e.target.value)}
+                placeholder="Ex: PRIMEIRACOMPRA ou VERAO2026"
+                required
               />
             </div>
 
             <div className={styles.group}>
               <label>Tipo de Desconto</label>
-              <select value={tipo} onChange={e => setTipo(e.target.value as any)}>
+              <select value={tipo} onChange={e => setTipo(e.target.value as 'PERCENTUAL' | 'FIXO')}>
                 <option value="PERCENTUAL">Porcentagem (% OFF)</option>
                 <option value="FIXO">Valor Fixo (R$)</option>
               </select>
@@ -128,24 +151,24 @@ export const CupomManager: React.FC<CupomManagerProps> = ({ apiUrl }) => {
           <div className={styles.gridContainerPrice}>
             <div className={styles.group}>
               <label>{tipo === 'PERCENTUAL' ? 'Valor (% Desconto)' : 'Valor (R$ Desconto)'}</label>
-              <input 
-                type="number" 
-                step={tipo === 'PERCENTUAL' ? '1' : '0.01'} 
-                min="0"
+              <input
+                type="number"
+                step={tipo === 'PERCENTUAL' ? '1' : '0.01'}
+                min="0.01"
                 max={tipo === 'PERCENTUAL' ? '100' : undefined}
-                value={valor} 
-                onChange={e => setValor(e.target.value)} 
-                placeholder={tipo === 'PERCENTUAL' ? 'Ex: 10' : 'Ex: 25.00'} 
-                required 
+                value={valor}
+                onChange={e => setValor(e.target.value)}
+                placeholder={tipo === 'PERCENTUAL' ? 'Ex: 10' : 'Ex: 25.00'}
+                required
               />
             </div>
 
             <div className={styles.group}>
               <label>Data de Validade (Opcional para Campanhas)</label>
-              <input 
-                type="date" 
-                value={dataValidade} 
-                onChange={e => setDataValidade(e.target.value)} 
+              <input
+                type="date"
+                value={dataValidade}
+                onChange={e => setDataValidade(e.target.value)}
               />
               <small className={styles.slugPreviewText}>Deixe em branco para cupons sem prazo de expiração.</small>
             </div>
@@ -153,10 +176,10 @@ export const CupomManager: React.FC<CupomManagerProps> = ({ apiUrl }) => {
 
           <div className={styles.group}>
             <label className={styles.sizeCheckboxLabel}>
-              <input 
-                type="checkbox" 
-                checked={isPrimeiraCompra} 
-                onChange={e => setIsPrimeiraCompra(e.target.checked)} 
+              <input
+                type="checkbox"
+                checked={isPrimeiraCompra}
+                onChange={e => setIsPrimeiraCompra(e.target.checked)}
               />
               ⭐ Restringir exclusivamente para a <strong>Primeira Compra</strong> do cliente
             </label>
@@ -185,38 +208,43 @@ export const CupomManager: React.FC<CupomManagerProps> = ({ apiUrl }) => {
                   </tr>
                 </thead>
                 <tbody>
-                  {cupons.map(cupom => (
-                    <tr key={cupom.id} style={{ borderBottom: '1px solid #e2e8f0' }}>
-                      <td className={styles.dashboardTableCell}><strong>{cupom.codigo}</strong></td>
-                      <td className={styles.dashboardTableCell}>{cupom.tipo === 'PERCENTUAL' ? `${cupom.valor}% OFF` : `R$ ${cupom.valor.toFixed(2)}`}</td>
-                      <td className={styles.dashboardTableCell}>
-                        {cupom.isPrimeiraCompra ? (
-                          <span className={styles.badgePrimeiraCompra}>
-                            Primeira Compra
+                  {cupons.map(cupom => {
+                    const valorNum = Number(cupom.valor) || 0;
+                    return (
+                      <tr key={cupom.id} style={{ borderBottom: '1px solid #e2e8f0' }}>
+                        <td className={styles.dashboardTableCell}><strong>{cupom.codigo}</strong></td>
+                        <td className={styles.dashboardTableCell}>
+                          {cupom.tipo === 'PERCENTUAL' ? `${valorNum}% OFF` : `R$ ${valorNum.toFixed(2)}`}
+                        </td>
+                        <td className={styles.dashboardTableCell}>
+                          {cupom.isPrimeiraCompra ? (
+                            <span className={styles.badgePrimeiraCompra}>
+                              Primeira Compra
+                            </span>
+                          ) : (
+                            <span className={styles.textGeralCampanha}>Geral / Campanha</span>
+                          )}
+                        </td>
+                        <td className={styles.dashboardTableCell}>
+                          {formatarValidade(cupom.dataValidade)}
+                        </td>
+                        <td className={styles.dashboardTableCell}>
+                          <span className={cupom.ativo ? styles.statusAtivo : styles.statusInativo}>
+                            {cupom.ativo ? '🟢 Ativo' : '🔴 Inativo'}
                           </span>
-                        ) : (
-                          <span className={styles.textGeralCampanha}>Geral / Campanha</span>
-                        )}
-                      </td>
-                      <td className={styles.dashboardTableCell}>
-                        {cupom.dataValidade ? new Date(cupom.dataValidade).toLocaleDateString('pt-BR') : 'Sem prazo'}
-                      </td>
-                      <td className={styles.dashboardTableCell}>
-                        <span className={cupom.ativo ? styles.statusAtivo : styles.statusInativo}>
-                          {cupom.ativo ? '🟢 Ativo' : '🔴 Inativo'}
-                        </span>
-                      </td>
-                      <td className={styles.dashboardTableCell}>
-                        <button 
-                          type="button" 
-                          onClick={() => handleAlternarStatus(cupom.id)}
-                          className={`${styles.btnActionTable} ${cupom.ativo ? styles.btnDesativar : styles.btnAtivar}`}
-                        >
-                          {cupom.ativo ? '🚫 Desativar' : '✅ Ativar'}
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                        <td className={styles.dashboardTableCell}>
+                          <button
+                            type="button"
+                            onClick={() => handleAlternarStatus(cupom.id)}
+                            className={`${styles.btnActionTable} ${cupom.ativo ? styles.btnDesativar : styles.btnAtivar}`}
+                          >
+                            {cupom.ativo ? '🚫 Desativar' : '✅ Ativar'}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

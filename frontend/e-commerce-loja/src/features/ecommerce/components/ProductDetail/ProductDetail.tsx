@@ -8,23 +8,42 @@ import { AuthModal } from '../../../ecommerce/components/AuthModal/AuthModal';
 
 axios.defaults.withCredentials = true;
 
-const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-const API_URL = isLocal 
-  ? 'http://localhost:3333' 
-  : 'https://ninhoback.tamaralr.com.br';
+const isDev = import.meta.env.VITE_APP_ENV === 'development';
+
+const RAW_API_URL: string =
+  (isDev ? import.meta.env.VITE_API_URL_DEV : import.meta.env.VITE_API_URL) ||
+  import.meta.env.VITE_API_URL ||
+  'https://api.ninhodepromessas.com.br';
+
+const ASSETS_BASE_URL = RAW_API_URL.replace(/\/+$/, '').replace(/\/api$/, '');
+const API_URL = `${ASSETS_BASE_URL}/api`;
 
 const getImageUrl = (url?: string) => {
   if (!url) return '';
+  if (url.startsWith('blob:') || url.startsWith('data:')) return url;
 
   let finalUrl = url;
-  if (finalUrl.includes('localhost:3333') || finalUrl.includes('127.0.0.1:3333')) {
-    const relativePath = finalUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1):3333/, '');
-    finalUrl = `${API_URL}${relativePath}`;
+  if (
+    finalUrl.includes('localhost:3333') ||
+    finalUrl.includes('127.0.0.1:3333') ||
+    finalUrl.includes('ninhoback.tamaralr.com.br') ||
+    finalUrl.includes('tamaralr.com.br')
+  ) {
+    try {
+      const parsed = new URL(finalUrl);
+      finalUrl = `${ASSETS_BASE_URL}${parsed.pathname}${parsed.search}`;
+    } catch {
+      const relativePath = finalUrl.replace(
+        /^https?:\/\/(localhost:3333|127\.0\.0\.1:3333|ninhoback\.tamaralr\.com\.br|tamaralr\.com\.br)/,
+        ''
+      );
+      finalUrl = `${ASSETS_BASE_URL}${relativePath.startsWith('/') ? '' : '/'}${relativePath}`;
+    }
   } else if (!finalUrl.startsWith('http://') && !finalUrl.startsWith('https://')) {
-    finalUrl = `${API_URL}${finalUrl.startsWith('/') ? '' : '/'}${finalUrl}`;
+    finalUrl = `${ASSETS_BASE_URL}${finalUrl.startsWith('/') ? '' : '/'}${finalUrl}`;
   }
 
-  if (window.location.protocol === 'https:') {
+  if (typeof window !== 'undefined' && window.location.protocol === 'https:') {
     return finalUrl.replace(/^http:\/\//, 'https://');
   }
 
@@ -124,7 +143,7 @@ export const ProductDetail: React.FC = () => {
   useEffect(() => {
     const checkUserSession = async () => {
       try {
-        const response = await axios.get<any>(`${API_URL}/api/perfil`);
+        const response = await axios.get<any>(`${API_URL}/perfil`);
         if (response.data && response.data.user) {
           setUser(response.data.user);
         }
@@ -139,7 +158,7 @@ export const ProductDetail: React.FC = () => {
         let foundProduct: Product | null = null;
 
         try {
-          const response = await axios.get<any>(`${API_URL}/api/produtos/${id}`);
+          const response = await axios.get<any>(`${API_URL}/produtos/${id}`);
           if (response.data && (response.data.id || response.data.nome)) {
             foundProduct = response.data;
           }
@@ -148,7 +167,7 @@ export const ProductDetail: React.FC = () => {
         }
 
         if (!foundProduct) {
-          const allProductsRes = await axios.get<any>(`${API_URL}/api/produtos`);
+          const allProductsRes = await axios.get<any>(`${API_URL}/produtos`);
           if (Array.isArray(allProductsRes.data)) {
             foundProduct = allProductsRes.data.find((p: Product) => String(p.id) === String(id)) || null;
           }
@@ -188,98 +207,6 @@ export const ProductDetail: React.FC = () => {
   const showToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3000);
-  };
-
-  const handleAddToCart = async () => {
-    if (!product) return;
-
-    if (!user) {
-      setIsAuthModalOpen(true);
-      return;
-    }
-
-    if (!selectedSize && availableSizes.length > 0) {
-      showToast('Por favor, selecione um tamanho antes de prosseguir!');
-      return;
-    }
-
-    try {
-      const estoqueItem = product.estoques?.find((e) => 
-        e.tamanho?.nome === selectedSize && (!selectedColorId || e.cor?.id === selectedColorId)
-      );
-
-      await adicionarAoCarrinho({
-        produtoId: product.id,
-        tamanhoId: estoqueItem?.tamanho?.id || null,
-        corId: selectedColorId || estoqueItem?.cor?.id || null,
-        quantidade: quantity,
-      });
-
-      ReactGA.event({
-        category: 'Ecommerce',
-        action: 'click_buy',
-        label: `${product.nome} (Tamanho: ${selectedSize}, Qtd: ${quantity})`
-      });
-
-      showToast(`Sucesso! ${quantity}x item(ns) adicionado(s) ao carrinho.`);
-    } catch (error) {
-      console.error('Erro ao adicionar produto:', error);
-      setIsAuthModalOpen(true);
-    }
-  };
-
-  const handleCalculateShipping = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanCep = cep.replace(/\D/g, '');
-
-    if (cleanCep.length !== 8) {
-      showToast('Por favor, informe um CEP válido com 8 dígitos.');
-      return;
-    }
-
-    if (!product?.id) {
-      showToast('Produto indisponível para cálculo de frete.');
-      return;
-    }
-
-    try {
-      setCalculatingShipping(true);
-      setShippingOptions(null);
-
-      // ✅ Envia a estrutura correta com o array de itens exigido pelo backend
-      const response = await axios.post(`${API_URL}/api/frete/calcular`, {
-        cepDestino: cleanCep,
-        itens: [
-          {
-            produtoId: product.id,
-            quantidade: quantity,
-          },
-        ],
-      });
-
-      if (Array.isArray(response.data) && response.data.length > 0) {
-        setShippingOptions(
-          response.data.map((opt: any) => ({
-            nome: opt.name || opt.nome,
-            valor: parseFloat(opt.price || opt.valor || '0'),
-            prazo: opt.custom_delivery_time 
-              ? `Até ${opt.custom_delivery_time} dias úteis` 
-              : opt.prazo || 'A consultar'
-          }))
-        );
-      } else if (response.data && Array.isArray(response.data.opcoes)) {
-        setShippingOptions(response.data.opcoes);
-      } else {
-        showToast('Nenhuma opção de frete encontrada para este CEP.');
-      }
-    } catch (error: any) {
-      console.error('Erro ao calcular frete:', error);
-      showToast(
-        error.response?.data?.message || 'Erro ao calcular o frete para este CEP.'
-      );
-    } finally {
-      setCalculatingShipping(false);
-    }
   };
 
   if (loading) {
@@ -323,9 +250,108 @@ export const ProductDetail: React.FC = () => {
   const rawAvailableSizes = Array.from(new Set(tamanhosDaCor.map((e) => e.tamanho?.nome).filter(Boolean)));
   const availableSizes = sortSizes(rawAvailableSizes as string[]);
 
+  const estoqueSelecionado = product.estoques?.find(
+    (e) =>
+      (!selectedSize || e.tamanho?.nome === selectedSize) &&
+      (!selectedColorId || e.cor?.id === selectedColorId)
+  );
+  const estoqueMaximo = estoqueSelecionado?.estoque ?? 0;
+
+  const handleAddToCart = async () => {
+    if (!user) {
+      setIsAuthModalOpen(true);
+      return;
+    }
+
+    if (!selectedSize && availableSizes.length > 0) {
+      showToast('Por favor, selecione um tamanho antes de prosseguir!');
+      return;
+    }
+
+    if (estoqueMaximo <= 0) {
+      showToast('Esta variação está sem estoque no momento.');
+      return;
+    }
+
+    try {
+      await adicionarAoCarrinho({
+        produtoId: product.id,
+        tamanhoId: estoqueSelecionado?.tamanho?.id || null,
+        corId: selectedColorId || estoqueSelecionado?.cor?.id || null,
+        quantidade: Math.min(quantity, estoqueMaximo),
+      });
+
+      ReactGA.event({
+        category: 'Ecommerce',
+        action: 'click_buy',
+        label: `${product.nome} (Tamanho: ${selectedSize}, Qtd: ${quantity})`
+      });
+
+      showToast(`Sucesso! ${quantity}x item(ns) adicionado(s) ao carrinho.`);
+    } catch (error) {
+      console.error('Erro ao adicionar produto:', error);
+      setIsAuthModalOpen(true);
+    }
+  };
+
+  const handleCalculateShipping = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanCep = cep.replace(/\D/g, '');
+
+    if (cleanCep.length !== 8) {
+      showToast('Por favor, informe um CEP válido com 8 dígitos.');
+      return;
+    }
+
+    if (!product?.id) {
+      showToast('Produto indisponível para cálculo de frete.');
+      return;
+    }
+
+    try {
+      setCalculatingShipping(true);
+      setShippingOptions(null);
+
+      const response = await axios.post(`${API_URL}/frete/calcular`, {
+        cepDestino: cleanCep,
+        itens: [
+          {
+            produtoId: product.id,
+            quantidade: quantity,
+          },
+        ],
+      });
+
+      if (Array.isArray(response.data) && response.data.length > 0) {
+        setShippingOptions(
+          response.data.map((opt: any) => ({
+            nome: opt.name || opt.nome,
+            valor: parseFloat(opt.price || opt.valor || '0'),
+            prazo: opt.custom_delivery_time 
+              ? `Até ${opt.custom_delivery_time} dias úteis` 
+              : opt.prazo || 'A consultar'
+          }))
+        );
+      } else if (response.data && Array.isArray(response.data.opcoes)) {
+        setShippingOptions(response.data.opcoes);
+      } else {
+        showToast('Nenhuma opção de frete encontrada para este CEP.');
+      }
+    } catch (error: any) {
+      console.error('Erro ao calcular frete:', error);
+      showToast(
+        error.response?.data?.message || 'Erro ao calcular o frete para este CEP.'
+      );
+    } finally {
+      setCalculatingShipping(false);
+    }
+  };
+
   const numericPrice = parseFloat(product.preco) || 0;
   const precoPromocional = product.precoPromocional ? parseFloat(product.precoPromocional) : 0;
   const emOferta = product.temOferta && precoPromocional > 0;
+
+  const linhasDescricao = (product.descricao || 'Nenhuma descrição informada.').split('\n');
 
   return (
     <div className={styles.container}>
@@ -382,24 +408,18 @@ export const ProductDetail: React.FC = () => {
             )}
           </div>
 
-          <div 
-            className={styles.descriptionText}
-            dangerouslySetInnerHTML={{ 
-              __html: (product.descricao || 'Nenhuma descrição informada.')
-                .split('\n')
-                .map(line => {
-                  const trimmed = line.trim();
-                  if (trimmed.startsWith('*')) {
-                    return `<li style="margin-top: 4px; margin-bottom: 4px;">${trimmed.substring(1).trim()}</li>`;
-                  }
-                  if (trimmed === '') {
-                    return '<div style="height: 8px;"></div>';
-                  }
-                  return `<div>${trimmed}</div>`;
-                })
-                .join('')
-            }}
-          />
+          <div className={styles.descriptionText}>
+            {linhasDescricao.map((line, index) => {
+              const trimmed = line.trim();
+              if (trimmed.startsWith('*')) {
+                return <li key={index}>{trimmed.substring(1).trim()}</li>;
+              }
+              if (trimmed === '') {
+                return <br key={index} />;
+              }
+              return <div key={index}>{trimmed}</div>;
+            })}
+          </div>
 
           {/* Escolha de Cor */}
           <div className={styles.sectionGroup}>
@@ -421,6 +441,8 @@ export const ProductDetail: React.FC = () => {
                         type="button"
                         onClick={() => {
                           setSelectedColorId(c.id);
+                          setSelectedSize('');
+                          setQuantity(1);
                           setActiveImageIndex(0);
                         }}
                         className={`${styles.colorButton} ${isSelected ? styles.colorSelected : ''}`}
@@ -451,9 +473,11 @@ export const ProductDetail: React.FC = () => {
                       key={idx}
                       type="button"
                       disabled={estoqueDisp === 0}
-                      className={`${styles.sizeButton} ${isSelected ? styles.sizeSelected : ''}`}
-                      style={{ opacity: estoqueDisp === 0 ? 0.4 : 1 }}
-                      onClick={() => setSelectedSize(sizeName)}
+                      className={`${styles.sizeButton} ${isSelected ? styles.sizeSelected : ''} ${estoqueDisp === 0 ? styles.sizeDisabled : ''}`}
+                      onClick={() => {
+                        setSelectedSize(sizeName);
+                        setQuantity(1);
+                      }}
                     >
                       {sizeName} ({estoqueDisp} em estoque)
                     </button>
@@ -479,7 +503,8 @@ export const ProductDetail: React.FC = () => {
               <span className={styles.qtyValue}>{quantity}</span>
               <button 
                 type="button" 
-                onClick={() => setQuantity(prev => prev + 1)}
+                onClick={() => setQuantity(prev => (estoqueMaximo > 0 ? Math.min(estoqueMaximo, prev + 1) : prev + 1))}
+                disabled={estoqueMaximo > 0 && quantity >= estoqueMaximo}
                 className={styles.qtyBtn}
               >
                 +

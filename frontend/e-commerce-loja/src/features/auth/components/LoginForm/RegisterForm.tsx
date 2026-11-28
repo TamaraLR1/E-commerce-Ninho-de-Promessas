@@ -8,14 +8,19 @@ import {
   formatarCpf,
   formatarTelefone,
   validarCnpjAlfanumerico,
-} from '../../../../utils/documento'; // ajuste o caminho relativo conforme a pasta do RegisterForm.tsx
+} from '../../../../utils/documento';
 
 axios.defaults.withCredentials = true;
 
-const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-const API_URL = isLocal
-  ? 'http://localhost:3333'
-  : 'https://ninhoback.tamaralr.com.br';
+const isDev = import.meta.env.VITE_APP_ENV === 'development';
+
+const RAW_API_URL: string =
+  (isDev ? import.meta.env.VITE_API_URL_DEV : import.meta.env.VITE_API_URL) ||
+  import.meta.env.VITE_API_URL ||
+  'https://api.ninhodepromessas.com.br';
+
+const ASSETS_BASE_URL: string = RAW_API_URL.replace(/\/+$/, '').replace(/\/api$/, '');
+const API_URL: string = `${ASSETS_BASE_URL}/api`;
 
 type TipoPessoa = 'PF' | 'PJ';
 type IndicadorIE = 'CONTRIBUINTE' | 'ISENTO' | 'NAO_CONTRIBUINTE';
@@ -106,9 +111,9 @@ export const RegisterForm: React.FC = () => {
 
     if (nextParts.dia && nextParts.mes && nextParts.ano) {
       const formattedDate = `${nextParts.ano}-${nextParts.mes}-${nextParts.dia}`;
-      setFormData(prev => ({ ...prev, dataNascimento: formattedDate }));
+      setFormData((prev) => ({ ...prev, dataNascimento: formattedDate }));
     } else {
-      setFormData(prev => ({ ...prev, dataNascimento: '' }));
+      setFormData((prev) => ({ ...prev, dataNascimento: '' }));
     }
   };
 
@@ -119,11 +124,32 @@ export const RegisterForm: React.FC = () => {
 
   const handleIndicadorIEChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const value = e.target.value as IndicadorIE;
-    setFormData(prev => ({
+    setFormData((prev) => ({
       ...prev,
       indicadorIE: value,
       inscricaoEstadual: value === 'CONTRIBUINTE' ? prev.inscricaoEstadual : '',
     }));
+  };
+
+  const buscarCepFiscal = async (cepFormatado: string) => {
+    const cepLimpo = cepFormatado.replace(/\D/g, '');
+    if (cepLimpo.length !== 8) return;
+
+    try {
+      const response = await fetch(`https://viacep.com.br/ws/${cepLimpo}/json/`);
+      const data = await response.json();
+      if (!data.erro) {
+        setFormData((prev) => ({
+          ...prev,
+          rua: data.logradouro || prev.rua,
+          bairro: data.bairro || prev.bairro,
+          cidade: data.localidade || prev.cidade,
+          estado: (data.uf || prev.estado).toUpperCase(),
+        }));
+      }
+    } catch {
+      // Mantém preenchimento manual caso o ViaCEP falhe
+    }
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
@@ -131,19 +157,21 @@ export const RegisterForm: React.FC = () => {
 
     if (type === 'checkbox') {
       const { checked } = e.target as HTMLInputElement;
-      setFormData(prev => ({ ...prev, [name]: checked }));
+      setFormData((prev) => ({ ...prev, [name]: checked }));
     } else if (name === 'cpf') {
-      setFormData(prev => ({ ...prev, cpf: formatarCpf(value) }));
+      setFormData((prev) => ({ ...prev, cpf: formatarCpf(value) }));
     } else if (name === 'cnpj') {
-      setFormData(prev => ({ ...prev, cnpj: formatarCnpjAlfanumerico(value) }));
+      setFormData((prev) => ({ ...prev, cnpj: formatarCnpjAlfanumerico(value) }));
     } else if (name === 'telefone') {
-      setFormData(prev => ({ ...prev, telefone: formatarTelefone(value) }));
+      setFormData((prev) => ({ ...prev, telefone: formatarTelefone(value) }));
     } else if (name === 'cep') {
-      setFormData(prev => ({ ...prev, cep: formatarCep(value) }));
+      const cepFormatado = formatarCep(value);
+      setFormData((prev) => ({ ...prev, cep: cepFormatado }));
+      void buscarCepFiscal(cepFormatado);
     } else if (name === 'estado') {
-      setFormData(prev => ({ ...prev, estado: value.toUpperCase() }));
+      setFormData((prev) => ({ ...prev, estado: value.toUpperCase() }));
     } else {
-      setFormData(prev => ({ ...prev, [name]: value }));
+      setFormData((prev) => ({ ...prev, [name]: value }));
     }
   };
 
@@ -222,7 +250,7 @@ export const RegisterForm: React.FC = () => {
               estado: formData.estado,
             };
 
-      await axios.post(`${API_URL}/api/register`, payload);
+      await axios.post(`${API_URL}/register`, payload);
 
       navigate('/login');
     } catch (error: any) {
@@ -270,7 +298,7 @@ export const RegisterForm: React.FC = () => {
         </div>
 
         {errorMessage && (
-          <div style={{ color: '#d9534f', marginBottom: '1rem', fontSize: '0.9rem', fontWeight: 'bold' }}>
+          <div className={styles.errorAlert} role="alert">
             {errorMessage}
           </div>
         )}
@@ -625,13 +653,11 @@ export const RegisterForm: React.FC = () => {
               required
             />
             {formData.confirmarSenha && formData.senha !== formData.confirmarSenha && (
-              <span style={{ color: '#d9534f', fontSize: '0.8rem', marginTop: '4px', display: 'block' }}>
-                As senhas não coincidem!
-              </span>
+              <span className={styles.passwordMismatch}>As senhas não coincidem!</span>
             )}
           </div>
 
-          <div className={styles.checkboxGroup} style={{ marginBottom: '0.8rem' }}>
+          <div className={`${styles.checkboxGroup} ${styles.newsletterSpacing}`}>
             <input
               type="checkbox"
               id="novidades"

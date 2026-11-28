@@ -1,8 +1,44 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import axios from 'axios';
 import { io } from 'socket.io-client';
 import { CheckoutModal } from '../CheckoutModal/CheckoutModal';
 import styles from './OrdersModal.module.css';
+
+axios.defaults.withCredentials = true;
+
+const isDev = import.meta.env.VITE_APP_ENV === 'development';
+
+const ENV_API_BASE: string = (
+  (isDev ? import.meta.env.VITE_API_URL_DEV : import.meta.env.VITE_API_URL) ||
+  import.meta.env.VITE_API_URL ||
+  'https://api.ninhodepromessas.com.br'
+)
+  .replace(/\/+$/, '')
+  .replace(/\/api$/, '');
+
+const ENV_SOCKET_BASE: string = (
+  (isDev ? import.meta.env.VITE_SOCKET_URL_DEV : import.meta.env.VITE_SOCKET_URL) ||
+  import.meta.env.VITE_SOCKET_URL ||
+  ENV_API_BASE
+)
+  .replace(/\/+$/, '')
+  .replace(/\/api$/, '');
+
+const resolverBaseOrigin = (apiUrl?: string) => {
+  if (!apiUrl) return ENV_API_BASE;
+  return apiUrl.replace(/\/+$/, '').replace(/\/api$/, '');
+};
+
+const resolverBaseApi = (apiUrl?: string) => {
+  return `${resolverBaseOrigin(apiUrl)}/api`;
+};
+
+const resolverBaseSocket = (apiUrl?: string) => {
+  if (apiUrl) {
+    return resolverBaseOrigin(apiUrl);
+  }
+  return ENV_SOCKET_BASE;
+};
 
 interface ItemPedido {
   id: string;
@@ -82,7 +118,7 @@ interface Pedido {
 interface OrdersModalProps {
   isOpen: boolean;
   onClose: () => void;
-  apiUrl: string;
+  apiUrl?: string;
   userId?: number | string;
 }
 
@@ -154,18 +190,40 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({ isOpen, onClose, apiUr
   const [copiadoId, setCopiadoId] = useState<string | null>(null);
   const [pedidoRefazendo, setPedidoRefazendo] = useState<Pedido | null>(null);
 
+  const assetsBaseUrl = useMemo(() => resolverBaseOrigin(apiUrl), [apiUrl]);
+  const baseApiUrl = useMemo(() => resolverBaseApi(apiUrl), [apiUrl]);
+  const baseSocketUrl = useMemo(() => resolverBaseSocket(apiUrl), [apiUrl]);
+
   const socket = useMemo(() => {
-    return io(apiUrl, {
+    return io(baseSocketUrl, {
       transports: ['polling', 'websocket'],
       withCredentials: true,
     });
-  }, [apiUrl]);
+  }, [baseSocketUrl]);
+
+  const carregarMeusPedidos = useCallback(async () => {
+    setLoading(true);
+    try {
+      const response = await axios.get(`${baseApiUrl}/pedidos/meus`, { withCredentials: true });
+      if (response.data && Array.isArray(response.data)) {
+        const normalizados = response.data.map((p: any) => ({
+          ...p,
+          historicoStatus: p.historicoStatus || p.HistoricoStatusPedido || [],
+        }));
+        setPedidos(normalizados);
+      }
+    } catch (err) {
+      console.error('Erro ao carregar histórico de pedidos', err);
+    } finally {
+      setLoading(false);
+    }
+  }, [baseApiUrl]);
 
   useEffect(() => {
     if (isOpen) {
       carregarMeusPedidos();
     }
-  }, [isOpen]);
+  }, [isOpen, carregarMeusPedidos]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -230,28 +288,36 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({ isOpen, onClose, apiUr
     };
   }, [isOpen, userId, socket]);
 
-  const carregarMeusPedidos = async () => {
-    setLoading(true);
-    try {
-      const response = await axios.get(`${apiUrl}/api/pedidos/meus`, { withCredentials: true });
-      if (response.data && Array.isArray(response.data)) {
-        const normalizados = response.data.map((p: any) => ({
-          ...p,
-          historicoStatus: p.historicoStatus || p.HistoricoStatusPedido || [],
-        }));
-        setPedidos(normalizados);
-      }
-    } catch (err) {
-      console.error('Erro ao carregar histórico de pedidos', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const getImageUrl = (url?: string) => {
     if (!url) return 'https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?q=80&w=200';
-    if (url.startsWith('http://') || url.startsWith('https://')) return url;
-    return `${apiUrl}${url.startsWith('/') ? '' : '/'}${url}`;
+    if (url.startsWith('blob:') || url.startsWith('data:')) return url;
+
+    let finalUrl = url;
+    if (
+      finalUrl.includes('localhost:3333') ||
+      finalUrl.includes('127.0.0.1:3333') ||
+      finalUrl.includes('ninhoback.tamaralr.com.br') ||
+      finalUrl.includes('tamaralr.com.br')
+    ) {
+      try {
+        const parsed = new URL(finalUrl);
+        finalUrl = `${assetsBaseUrl}${parsed.pathname}${parsed.search}`;
+      } catch {
+        const relativePath = finalUrl.replace(
+          /^https?:\/\/(localhost:3333|127\.0\.0\.1:3333|ninhoback\.tamaralr\.com\.br|tamaralr\.com\.br)/,
+          ''
+        );
+        finalUrl = `${assetsBaseUrl}${relativePath.startsWith('/') ? '' : '/'}${relativePath}`;
+      }
+    } else if (!finalUrl.startsWith('http://') && !finalUrl.startsWith('https://')) {
+      finalUrl = `${assetsBaseUrl}${finalUrl.startsWith('/') ? '' : '/'}${finalUrl}`;
+    }
+
+    if (typeof window !== 'undefined' && window.location.protocol === 'https:') {
+      return finalUrl.replace(/^http:\/\//, 'https://');
+    }
+
+    return finalUrl;
   };
 
   const handleCopiarPix = (codigo: string, pedidoId: string) => {
@@ -263,6 +329,12 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({ isOpen, onClose, apiUr
   const handleAbrirCheckoutRefazer = (pedido: Pedido) => {
     localStorage.setItem('pedidoParaRefazerId', pedido.id);
     setPedidoRefazendo(pedido);
+  };
+
+  const handleFecharModalPrincipal = () => {
+    localStorage.removeItem('pedidoParaRefazerId');
+    setPedidoRefazendo(null);
+    onClose();
   };
 
   if (!isOpen) return null;
@@ -289,13 +361,12 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({ isOpen, onClose, apiUr
         </div>
         <div className={styles.stepsRow}>
           <div
-            className={`${styles.stepDot} ${currentIndex >= 0 && !foiRecusadoOuExpirado ? styles.stepActive : ''}`}
-            style={foiRecusadoOuExpirado ? { color: '#ef4444' } : undefined}
+            className={`${styles.stepDot} ${currentIndex >= 0 && !foiRecusadoOuExpirado ? styles.stepActive : ''} ${foiRecusadoOuExpirado ? styles.stepError : ''}`}
           >
-            <span style={foiRecusadoOuExpirado ? { backgroundColor: '#ef4444', color: '#ffffff', borderColor: '#ef4444' } : undefined}>
+            <span>
               {foiRecusadoOuExpirado ? '✖' : '⏳'}
             </span>
-            <p style={foiRecusadoOuExpirado ? { color: '#ef4444' } : undefined}>
+            <p>
               {foiRecusadoOuExpirado ? 'Expirado/Recusado' : 'Pendente'}
             </p>
           </div>
@@ -323,11 +394,11 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({ isOpen, onClose, apiUr
 
   return (
     <>
-      <div className={styles.modalOverlay} onClick={onClose}>
+      <div className={styles.modalOverlay} onClick={handleFecharModalPrincipal}>
         <div className={styles.modalContent} onClick={(e) => e.stopPropagation()}>
           <div className={styles.modalHeader}>
             <h3>🛍️ Meus Pedidos</h3>
-            <button type="button" className={styles.closeBtn} onClick={onClose}>✕</button>
+            <button type="button" className={styles.closeBtn} onClick={handleFecharModalPrincipal}>✕</button>
           </div>
 
           {loading ? (
@@ -430,9 +501,9 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({ isOpen, onClose, apiUr
                     {renderProgressBar(pedido)}
 
                     {isExpiradoOuCancelado && (
-                      <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', padding: '10px 12px', borderRadius: '8px', margin: '8px 0', fontSize: '0.85rem', display: 'flex', gap: '8px', alignItems: 'flex-start' }}>
-                        <span style={{ fontSize: '1rem' }}>ℹ️</span>
-                        <p style={{ margin: 0, color: '#475569', lineHeight: '1.4' }}>
+                      <div className={styles.expiredNoticeBox}>
+                        <span className={styles.expiredNoticeIcon}>ℹ️</span>
+                        <p className={styles.expiredNoticeText}>
                           <strong>Atenção:</strong> Este pedido expirou ou foi cancelado. Clique abaixo para abrir o checkout e refazer o pagamento.
                         </p>
                       </div>
@@ -440,7 +511,7 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({ isOpen, onClose, apiUr
 
                     {exibirPrevisaoEntrega && (
                       <div className={styles.trackingBox}>
-                        <span style={{ color: '#15803d' }}>🗓️ Previsão de Entrega:</span>
+                        <span className={styles.forecastLabel}>🗓️ Previsão de Entrega:</span>
                         <strong>Entre {previsao}</strong>
                       </div>
                     )}
@@ -448,31 +519,16 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({ isOpen, onClose, apiUr
                     {/* NOTA FISCAL ELETRÔNICA (NF-e / DANFE) */}
                     {exibirBlocoNfe && (
                       <div
-                        style={{
-                          marginTop: '8px',
-                          padding: '10px 12px',
-                          borderRadius: '8px',
-                          border: nfeAutorizada ? '1px solid #bbf7d0' : '1px solid #e2e8f0',
-                          backgroundColor: nfeAutorizada ? '#f0fdf4' : '#f8fafc',
-                          fontSize: '0.85rem',
-                        }}
+                        className={`${styles.nfeBox} ${nfeAutorizada ? styles.nfeBoxAuthorized : styles.nfeBoxPending}`}
                       >
-                        <div
-                          style={{
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            gap: '8px',
-                            flexWrap: 'wrap',
-                          }}
-                        >
+                        <div className={styles.nfeHeaderRow}>
                           <div>
-                            <strong style={{ color: nfeAutorizada ? '#166534' : '#334155' }}>
+                            <strong className={nfeAutorizada ? styles.nfeTitleAuthorized : styles.nfeTitlePending}>
                               🧾 Nota Fiscal (NF-e)
                               {pedido.nfeNumero ? ` Nº ${pedido.nfeNumero}` : ''}
                               {pedido.nfeSerie ? ` · Série ${pedido.nfeSerie}` : ''}
                             </strong>
-                            <div style={{ color: '#64748b', fontSize: '0.78rem', marginTop: '2px' }}>
+                            <div className={styles.nfeStatusDescription}>
                               {nfeAutorizada
                                 ? 'Autorizada pela SEFAZ e disponível para download.'
                                 : pedido.nfeStatus === 'REJEITADA'
@@ -481,24 +537,13 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({ isOpen, onClose, apiUr
                             </div>
                           </div>
 
-                          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                          <div className={styles.nfeActionsRow}>
                             {pedido.nfeLinkDanfe && (
                               <a
                                 href={pedido.nfeLinkDanfe}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                style={{
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: '6px',
-                                  padding: '6px 12px',
-                                  borderRadius: '6px',
-                                  backgroundColor: '#16a34a',
-                                  color: '#ffffff',
-                                  fontWeight: 600,
-                                  fontSize: '0.8rem',
-                                  textDecoration: 'none',
-                                }}
+                                className={styles.danfeLinkBtn}
                               >
                                 📄 Baixar DANFE (PDF)
                               </a>
@@ -509,19 +554,7 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({ isOpen, onClose, apiUr
                                 href={pedido.nfeLinkXml}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                style={{
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: '6px',
-                                  padding: '6px 10px',
-                                  borderRadius: '6px',
-                                  backgroundColor: '#ffffff',
-                                  border: '1px solid #cbd5e1',
-                                  color: '#334155',
-                                  fontWeight: 500,
-                                  fontSize: '0.8rem',
-                                  textDecoration: 'none',
-                                }}
+                                className={styles.xmlLinkBtn}
                               >
                                 XML
                               </a>
@@ -545,8 +578,7 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({ isOpen, onClose, apiUr
 
                             <button
                               type="button"
-                              className={styles.retryBtn}
-                              style={{ marginTop: '6px', background: '#2563eb', color: '#fff' }}
+                              className={`${styles.retryBtn} ${styles.retryBtnPrimary}`}
                               onClick={() => handleAbrirCheckoutRefazer(pedido)}
                             >
                               💳 Abrir Checkout (Refazer Pagamento)
@@ -558,7 +590,7 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({ isOpen, onClose, apiUr
                                   <img
                                     src={base64Pix.startsWith('data:') ? base64Pix : `data:image/jpeg;base64,${base64Pix}`}
                                     alt="QR Code PIX"
-                                    style={{ width: '140px', height: '140px', display: 'block', margin: '0 auto' }}
+                                    className={styles.pixQrImage}
                                   />
                                 )}
 
@@ -566,8 +598,7 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({ isOpen, onClose, apiUr
                                   <input type="text" readOnly value={codigoPix} className={styles.pixInput} />
                                   <button
                                     type="button"
-                                    className={styles.pixBtn}
-                                    style={{ width: 'auto', padding: '6px 12px' }}
+                                    className={`${styles.pixBtn} ${styles.pixCopyBtn}`}
                                     onClick={() => handleCopiarPix(codigoPix, pedido.id)}
                                   >
                                     {copiadoId === pedido.id ? 'Copiado! ✅' : 'Copiar'}
@@ -577,15 +608,14 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({ isOpen, onClose, apiUr
                             )}
                           </>
                         ) : (
-                          <div style={{ textAlign: 'center' }}>
-                            <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', padding: '10px 12px', borderRadius: '8px', marginBottom: '8px', fontSize: '0.85rem', color: '#1e40af', textAlign: 'left' }}>
+                          <div className={styles.pendingAnalysisBox}>
+                            <div className={styles.analysisAlert}>
                               ⏳ <strong>Pagamento em Análise / Processamento:</strong> Se efetuou o pagamento com cartão de crédito recentemente, aguarde alguns instantes. Análises de segurança do Mercado Pago podem levar <strong>alguns minutos ou até 2 dias úteis</strong> para aprovação. O status atualizar-se-á automaticamente assim que confirmado.
                             </div>
 
                             <button
                               type="button"
-                              className={styles.retryBtn}
-                              style={{ backgroundColor: '#2563eb', color: '#fff', width: '100%', padding: '10px' }}
+                              className={`${styles.retryBtn} ${styles.retryBtnFull}`}
                               onClick={() => handleAbrirCheckoutRefazer(pedido)}
                             >
                               💳 Tentar Novamente / Outro Meio
@@ -596,7 +626,7 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({ isOpen, onClose, apiUr
                     )}
 
                     {codigoRastreio && (
-                      <div className={styles.trackingBox} style={{ marginTop: '8px' }}>
+                      <div className={`${styles.trackingBox} ${styles.trackingBoxSpaced}`}>
                         <span>🚚 Código de Rastreio:</span>
                         <strong>{codigoRastreio}</strong>
                       </div>
@@ -604,19 +634,19 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({ isOpen, onClose, apiUr
 
                     {/* HISTÓRICO DE STATUS */}
                     {listaHistorico.length > 0 && (
-                      <div style={{ marginTop: '12px', marginBottom: '12px', padding: '10px', backgroundColor: '#ffffff', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
-                        <h4 style={{ margin: '0 0 8px 0', fontSize: '0.8rem', color: '#475569', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                      <div className={styles.historyBox}>
+                        <h4 className={styles.historyTitle}>
                           ⏱️ Histórico
                         </h4>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        <div className={styles.historyList}>
                           {listaHistorico.map((hist, idx) => (
-                            <div key={hist.id || idx} style={{ display: 'flex', gap: '10px', fontSize: '0.8rem', borderLeft: '2px solid #cbd5e1', paddingLeft: '8px' }}>
-                              <span style={{ color: '#64748b', minWidth: '110px', fontWeight: 500 }}>
+                            <div key={hist.id || idx} className={styles.historyItem}>
+                              <span className={styles.historyDate}>
                                 {new Date(hist.data).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
                               </span>
-                              <div style={{ display: 'flex', flexDirection: 'column' }}>
-                                <strong style={{ color: '#0f172a' }}>{formatarStatusAmigavel(hist.status)}</strong>
-                                {hist.observacao && <span style={{ color: '#64748b', fontSize: '0.75rem' }}>{hist.observacao}</span>}
+                              <div className={styles.historyDetails}>
+                                <strong className={styles.historyStatus}>{formatarStatusAmigavel(hist.status)}</strong>
+                                {hist.observacao && <span className={styles.historyObs}>{hist.observacao}</span>}
                               </div>
                             </div>
                           ))}

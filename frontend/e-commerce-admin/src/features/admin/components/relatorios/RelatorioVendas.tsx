@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import styles from './RelatorioVendas.module.css';
 
 interface ItemRelatorioVenda {
@@ -16,12 +16,18 @@ interface RelatorioVendasProps {
   apiUrl: string;
 }
 
+const formatarMoeda = (valor: number) =>
+  new Intl.NumberFormat('pt-BR', {
+    style: 'currency',
+    currency: 'BRL',
+  }).format(Number.isFinite(valor) ? valor : 0);
+
 export const RelatorioVendas: React.FC<RelatorioVendasProps> = ({ apiUrl }) => {
   const [dados, setDados] = useState<ItemRelatorioVenda[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  const carregarRelatorio = async () => {
+  const carregarRelatorio = useCallback(async () => {
     setLoading(true);
     try {
       const response = await fetch(`${apiUrl}/relatorios/vendas-variacao`, {
@@ -30,21 +36,40 @@ export const RelatorioVendas: React.FC<RelatorioVendasProps> = ({ apiUrl }) => {
 
       if (response.ok) {
         const result = await response.json();
-        
+
         // Trata a resposta sendo um array direto ou um objeto { dados: [...] }
         const listaBruta = Array.isArray(result) ? result : result.dados || [];
 
         // Mapeia e garante a conversão de BigInt/Decimal para Number
-        const listaFormatada: ItemRelatorioVenda[] = listaBruta.map((item: any) => ({
-          produtoId: item.produtoId || item.produto_id || '',
-          produtoNome: item.produtoNome || item.produto_nome || item.nomeProduto || 'Sem nome',
-          tamanhoNome: item.tamanhoNome || item.tamanho_nome || 'Sem Tamanho',
-          corNome: item.corNome || item.cor_nome || 'Sem Cor',
-          corHex: item.corHex || item.cor_hex || null,
-          quantidadeVendida: Number(item.quantidadeVendida || item.quantidade_vendida || 0),
-          faturamentoTotal: Number(item.faturamentoTotal || item.faturamento_total || 0),
-          precoMedioPago: Number(item.precoMedioPago || item.preco_medio_pago || 0),
-        }));
+        const listaFormatada: ItemRelatorioVenda[] = listaBruta.map((item: any) => {
+          const quantidadeVendida = Number(
+            item.quantidadeVendida ?? item.quantidade_vendida ?? 0
+          );
+          const faturamentoTotal = Number(
+            item.faturamentoTotal ?? item.faturamento_total ?? 0
+          );
+          const precoMedioBruto = Number(
+            item.precoMedioPago ?? item.preco_medio_pago ?? 0
+          );
+          const precoMedioPago =
+            precoMedioBruto > 0
+              ? precoMedioBruto
+              : quantidadeVendida > 0
+                ? faturamentoTotal / quantidadeVendida
+                : 0;
+
+          return {
+            produtoId: item.produtoId || item.produto_id || '',
+            produtoNome:
+              item.produtoNome || item.produto_nome || item.nomeProduto || 'Sem nome',
+            tamanhoNome: item.tamanhoNome || item.tamanho_nome || 'Sem Tamanho',
+            corNome: item.corNome || item.cor_nome || 'Sem Cor',
+            corHex: item.corHex || item.cor_hex || null,
+            quantidadeVendida,
+            faturamentoTotal,
+            precoMedioPago,
+          };
+        });
 
         setDados(listaFormatada);
       } else {
@@ -55,14 +80,15 @@ export const RelatorioVendas: React.FC<RelatorioVendasProps> = ({ apiUrl }) => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [apiUrl]);
 
   useEffect(() => {
     carregarRelatorio();
-  }, []);
+  }, [carregarRelatorio]);
 
   const dadosFiltrados = dados.filter((item) => {
-    const q = searchQuery.toLowerCase();
+    const q = searchQuery.toLowerCase().trim();
+    if (!q) return true;
     return (
       item.produtoNome.toLowerCase().includes(q) ||
       item.tamanhoNome.toLowerCase().includes(q) ||
@@ -70,8 +96,14 @@ export const RelatorioVendas: React.FC<RelatorioVendasProps> = ({ apiUrl }) => {
     );
   });
 
-  const totalUnidadesVendidas = dados.reduce((acc, curr) => acc + curr.quantidadeVendida, 0);
-  const faturamentoTotalGeral = dados.reduce((acc, curr) => acc + curr.faturamentoTotal, 0);
+  const totalUnidadesVendidas = dadosFiltrados.reduce(
+    (acc, curr) => acc + curr.quantidadeVendida,
+    0
+  );
+  const faturamentoTotalGeral = dadosFiltrados.reduce(
+    (acc, curr) => acc + curr.faturamentoTotal,
+    0
+  );
 
   return (
     <section className={styles.card}>
@@ -100,7 +132,7 @@ export const RelatorioVendas: React.FC<RelatorioVendasProps> = ({ apiUrl }) => {
         <div className={styles.summaryCard}>
           <span className={styles.summaryLabel}>Faturamento Bruto</span>
           <span className={styles.summaryValue} style={{ color: '#059669' }}>
-            R$ {faturamentoTotalGeral.toFixed(2)}
+            {formatarMoeda(faturamentoTotalGeral)}
           </span>
         </div>
       </div>
@@ -151,9 +183,9 @@ export const RelatorioVendas: React.FC<RelatorioVendasProps> = ({ apiUrl }) => {
                   <td>
                     <strong>{item.quantidadeVendida} un</strong>
                   </td>
-                  <td>R$ {item.precoMedioPago.toFixed(2)}</td>
+                  <td>{formatarMoeda(item.precoMedioPago)}</td>
                   <td className={styles.textGreen}>
-                    R$ {item.faturamentoTotal.toFixed(2)}
+                    {formatarMoeda(item.faturamentoTotal)}
                   </td>
                 </tr>
               ))}

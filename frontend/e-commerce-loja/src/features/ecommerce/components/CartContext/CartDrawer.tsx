@@ -6,10 +6,48 @@ import styles from './CartDrawer.module.css';
 
 axios.defaults.withCredentials = true;
 
-const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-const API_URL = isLocal 
-  ? 'http://localhost:3333' 
-  : 'https://ninhoback.tamaralr.com.br';
+const isDev = import.meta.env.VITE_APP_ENV === 'development';
+
+const RAW_API_URL: string =
+  (isDev ? import.meta.env.VITE_API_URL_DEV : import.meta.env.VITE_API_URL) ||
+  import.meta.env.VITE_API_URL ||
+  'https://api.ninhodepromessas.com.br';
+
+const ASSETS_BASE_URL: string = RAW_API_URL.replace(/\/+$/, '').replace(/\/api$/, '');
+const API_URL: string = `${ASSETS_BASE_URL}/api`;
+
+const getImageUrl = (url?: string | null) => {
+  if (!url) return '/placeholder.png';
+  if (url.startsWith('blob:') || url.startsWith('data:')) return url;
+
+  let finalUrl = url;
+
+  if (
+    finalUrl.includes('localhost:3333') ||
+    finalUrl.includes('127.0.0.1:3333') ||
+    finalUrl.includes('ninhoback.tamaralr.com.br') ||
+    finalUrl.includes('tamaralr.com.br')
+  ) {
+    try {
+      const parsed = new URL(finalUrl);
+      finalUrl = `${ASSETS_BASE_URL}${parsed.pathname}${parsed.search}`;
+    } catch {
+      const relativePath = finalUrl.replace(
+        /^https?:\/\/(localhost:3333|127\.0\.0\.1:3333|ninhoback\.tamaralr\.com\.br|tamaralr\.com.br)/,
+        ''
+      );
+      finalUrl = `${ASSETS_BASE_URL}${relativePath.startsWith('/') ? '' : '/'}${relativePath}`;
+    }
+  } else if (!finalUrl.startsWith('http://') && !finalUrl.startsWith('https://')) {
+    finalUrl = `${ASSETS_BASE_URL}${finalUrl.startsWith('/') ? '' : '/'}${finalUrl}`;
+  }
+
+  if (typeof window !== 'undefined' && window.location.protocol === 'https:') {
+    return finalUrl.replace(/^http:\/\//, 'https://');
+  }
+
+  return finalUrl;
+};
 
 interface CartDrawerProps {
   isOpen: boolean;
@@ -31,15 +69,15 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   user,
 }) => {
   const navigate = useNavigate();
-  const { 
-    itens, 
-    quantidadeTotal, 
-    quantidadeTotalSelecionados, 
-    subtotalSelecionados, 
-    atualizarQuantidade, 
+  const {
+    itens,
+    quantidadeTotal,
+    quantidadeTotalSelecionados,
+    subtotalSelecionados,
+    atualizarQuantidade,
     removerDoCarrinho,
     toggleItemSelecao,
-    toggleTodosItens
+    toggleTodosItens,
   } = useCart();
 
   const [cep, setCep] = useState('');
@@ -50,9 +88,9 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
 
   if (!isOpen) return null;
 
-  const itensDisponiveis = itens.filter(item => !item.esgotado);
-  const itensSelecionados = itens.filter(item => item.selecionado && !item.esgotado);
-  const todosSelecionados = itensDisponiveis.length > 0 && itensDisponiveis.every(i => i.selecionado);
+  const itensDisponiveis = itens.filter((item) => !item.esgotado);
+  const itensSelecionados = itens.filter((item) => item.selecionado && !item.esgotado);
+  const todosSelecionados = itensDisponiveis.length > 0 && itensDisponiveis.every((i) => i.selecionado);
 
   const handleCalcularFrete = async () => {
     const cepLimpo = cep.replace(/\D/g, '');
@@ -71,7 +109,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
       setErroFrete('');
       setFreteSelecionado(null);
 
-      const response = await axios.post(`${API_URL}/api/frete/calcular`, {
+      const response = await axios.post(`${API_URL}/frete/calcular`, {
         cepDestino: cepLimpo,
         itens: itensSelecionados.map((item) => ({
           produtoId: (item as any).produtoId || (item as any).product?.id || (item as any).id,
@@ -88,9 +126,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
       }
     } catch (err: any) {
       console.error('Erro ao calcular frete:', err);
-      setErroFrete(
-        err.response?.data?.message || 'Erro ao calcular o frete para este CEP.'
-      );
+      setErroFrete(err.response?.data?.message || 'Erro ao calcular o frete para este CEP.');
     } finally {
       setLoadingFrete(false);
     }
@@ -102,7 +138,6 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   return (
     <div className={styles.overlay} onClick={onClose}>
       <div className={styles.drawer} onClick={(e) => e.stopPropagation()}>
-        
         {/* Cabeçalho do Carrinho */}
         <div className={styles.header}>
           <h2>Seu Carrinho ({quantidadeTotal})</h2>
@@ -120,7 +155,10 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
               checked={todosSelecionados}
               onChange={(e) => toggleTodosItens(e.target.checked)}
             />
-            <label onClick={() => toggleTodosItens(!todosSelecionados)} style={{ cursor: 'pointer' }}>
+            <label
+              className={styles.selectAllLabel}
+              onClick={() => toggleTodosItens(!todosSelecionados)}
+            >
               Selecionar todos os itens disponíveis ({quantidadeTotalSelecionados} selecionados)
             </label>
           </div>
@@ -135,10 +173,11 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
             </div>
           ) : (
             itens.map((item) => (
-              <div 
-                key={item.id} 
-                className={`${styles.cartItem} ${!item.selecionado ? styles.cartItemUnselected : ''}`}
-                style={item.esgotado ? { opacity: 0.6, backgroundColor: '#f9f9f9' } : {}}
+              <div
+                key={item.id}
+                className={`${styles.cartItem} ${!item.selecionado ? styles.cartItemUnselected : ''} ${
+                  item.esgotado ? styles.cartItemSoldOut : ''
+                }`}
               >
                 {/* Checkbox de Seleção - BLOQUEADO SE ESGOTADO */}
                 <input
@@ -150,7 +189,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 />
 
                 <img
-                  src={item.imagemUrl || '/placeholder.png'}
+                  src={getImageUrl(item.imagemUrl ?? undefined)}
                   alt={item.nome}
                   className={styles.itemImage}
                 />
@@ -166,18 +205,12 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   {/* Variações */}
                   <div className={styles.variations}>
                     {item.tamanho && <span className={styles.badge}>Tam: {item.tamanho.nome}</span>}
-                    {item.cor && (
-                      <span className={styles.badge}>
-                        Cor: {item.cor.nome}
-                      </span>
-                    )}
+                    {item.cor && <span className={styles.badge}>Cor: {item.cor.nome}</span>}
                   </div>
 
                   {/* Aviso Visual de Esgotado */}
                   {item.esgotado && (
-                    <div style={{ color: '#d9534f', fontWeight: 'bold', fontSize: '0.85rem', marginTop: '4px' }}>
-                      ⚠️ Esgotado
-                    </div>
+                    <div className={styles.soldOutWarning}>⚠️ Esgotado</div>
                   )}
 
                   <div className={styles.itemActionsRow}>
@@ -300,9 +333,11 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 }
               }}
             >
-              {itensSelecionados.length === 0 
-                ? 'Selecione ao menos 1 item disponível' 
-                : `Comprar (${quantidadeTotalSelecionados} ${quantidadeTotalSelecionados === 1 ? 'item' : 'itens'})`}
+              {itensSelecionados.length === 0
+                ? 'Selecione ao menos 1 item disponível'
+                : `Comprar (${quantidadeTotalSelecionados} ${
+                    quantidadeTotalSelecionados === 1 ? 'item' : 'itens'
+                  })`}
             </button>
 
             <button type="button" className={styles.continueButton} onClick={onClose}>

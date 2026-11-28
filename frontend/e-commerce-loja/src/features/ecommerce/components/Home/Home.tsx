@@ -11,27 +11,66 @@ import { OrdersModal } from '../../components/OrdersModal/OrdersModal';
 
 axios.defaults.withCredentials = true;
 
-const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-const API_URL = isLocal 
-  ? 'http://localhost:3333' 
-  : 'https://ninhoback.tamaralr.com.br';
+const isDev = import.meta.env.VITE_APP_ENV === 'development';
+
+const RAW_API_URL: string =
+  (isDev ? import.meta.env.VITE_API_URL_DEV : import.meta.env.VITE_API_URL) ||
+  import.meta.env.VITE_API_URL ||
+  'https://api.ninhodepromessas.com.br';
+
+const ASSETS_BASE_URL: string = RAW_API_URL.replace(/\/+$/, '').replace(/\/api$/, '');
+const API_URL: string = `${ASSETS_BASE_URL}/api`;
+
+const SOCKET_URL: string = (
+  (isDev ? import.meta.env.VITE_SOCKET_URL_DEV : import.meta.env.VITE_SOCKET_URL) ||
+  import.meta.env.VITE_SOCKET_URL ||
+  ASSETS_BASE_URL
+)
+  .replace(/\/+$/, '')
+  .replace(/\/api$/, '');
 
 const getImageUrl = (url?: string) => {
   if (!url) return '';
-  
+  if (url.startsWith('blob:') || url.startsWith('data:')) return url;
+
   let finalUrl = url;
-  if (finalUrl.includes('localhost:3333') || finalUrl.includes('127.0.0.1:3333')) {
-    const relativePath = finalUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1):3333/, '');
-    finalUrl = `${API_URL}${relativePath}`;
+
+  if (
+    finalUrl.includes('localhost:3333') ||
+    finalUrl.includes('127.0.0.1:3333') ||
+    finalUrl.includes('ninhoback.tamaralr.com.br') ||
+    finalUrl.includes('tamaralr.com.br')
+  ) {
+    try {
+      const parsed = new URL(finalUrl);
+      finalUrl = `${ASSETS_BASE_URL}${parsed.pathname}${parsed.search}`;
+    } catch {
+      const relativePath = finalUrl.replace(
+        /^https?:\/\/(localhost:3333|127\.0\.0\.1:3333|ninhoback\.tamaralr\.com\.br|tamaralr\.com\.br)/,
+        ''
+      );
+      finalUrl = `${ASSETS_BASE_URL}${relativePath.startsWith('/') ? '' : '/'}${relativePath}`;
+    }
   } else if (!finalUrl.startsWith('http://') && !finalUrl.startsWith('https://')) {
-    finalUrl = `${API_URL}${finalUrl.startsWith('/') ? '' : '/'}${finalUrl}`;
+    finalUrl = `${ASSETS_BASE_URL}${finalUrl.startsWith('/') ? '' : '/'}${finalUrl}`;
   }
 
-  if (window.location.protocol === 'https:') {
+  if (typeof window !== 'undefined' && window.location.protocol === 'https:') {
     return finalUrl.replace(/^http:\/\//, 'https://');
   }
 
   return finalUrl;
+};
+
+const normalizeProductImages = (product: Product): Product => {
+  if (!product?.imagens || !Array.isArray(product.imagens)) return product;
+  return {
+    ...product,
+    imagens: product.imagens.map((img) => ({
+      ...img,
+      url: getImageUrl(img.url),
+    })),
+  };
 };
 
 const sortSizes = (sizes: string[]) => {
@@ -77,7 +116,7 @@ interface Product {
   isVisible: boolean;
   ativo: boolean;
   ativoGeral?: boolean;
-  genero?: string; 
+  genero?: string;
   isNovidade?: boolean;
   isMaisVendido?: boolean;
   vendas?: number;
@@ -126,7 +165,7 @@ export const Home: React.FC = () => {
   const [isCategoryDrawerOpen, setIsCategoryDrawerOpen] = useState(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [isOrdersOpen, setIsOrdersOpen] = useState(false);
-  
+
   const [isFilterDrawerOpen, setIsFilterDrawerOpen] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
 
@@ -144,14 +183,14 @@ export const Home: React.FC = () => {
   const [selectedSizes, setSelectedSizes] = useState<{ [productId: string]: string }>({});
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [cardImageIndexes, setCardImageIndexes] = useState<{ [productId: string]: number }>({});
-  
+
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
 
   useEffect(() => {
     const checkUserSession = async () => {
       try {
-        const response = await axios.get<any>(`${API_URL}/api/perfil`);
+        const response = await axios.get<any>(`${API_URL}/perfil`);
         if (response.data && response.data.user) {
           setUser(response.data.user);
         }
@@ -162,12 +201,12 @@ export const Home: React.FC = () => {
 
     const fetchStoreData = async () => {
       try {
-        const productsResponse = await axios.get(`${API_URL}/api/produtos`);
+        const productsResponse = await axios.get(`${API_URL}/produtos`);
         if (productsResponse.data && Array.isArray(productsResponse.data)) {
-          setProducts(productsResponse.data);
+          setProducts(productsResponse.data.map(normalizeProductImages));
         }
 
-        const categoriesResponse = await axios.get(`${API_URL}/api/categorias`);
+        const categoriesResponse = await axios.get(`${API_URL}/categorias`);
         if (categoriesResponse.data && Array.isArray(categoriesResponse.data)) {
           setCategories(categoriesResponse.data);
         }
@@ -179,27 +218,28 @@ export const Home: React.FC = () => {
     checkUserSession();
     fetchStoreData();
 
-    const socket = io(API_URL, {
+    const socket = io(SOCKET_URL, {
       withCredentials: true,
       transports: ['polling', 'websocket'],
-      secure: window.location.protocol === 'https:',
+      secure: typeof window !== 'undefined' && window.location.protocol === 'https:',
       rejectUnauthorized: false
     });
 
     const handleProductUpdate = (produtoAlterado: Product) => {
+      const normalized = normalizeProductImages(produtoAlterado);
       setProducts(prevProducts => {
-        const index = prevProducts.findIndex(p => p.id === produtoAlterado.id);
+        const index = prevProducts.findIndex(p => p.id === normalized.id);
 
-        if (produtoAlterado.isVisible === false || produtoAlterado.ativoGeral === false) {
-          return prevProducts.filter(p => p.id !== produtoAlterado.id);
+        if (normalized.isVisible === false || normalized.ativoGeral === false) {
+          return prevProducts.filter(p => p.id !== normalized.id);
         }
 
         if (index > -1) {
           const updated = [...prevProducts];
-          updated[index] = produtoAlterado;
+          updated[index] = normalized;
           return updated;
         } else {
-          return [produtoAlterado, ...prevProducts];
+          return [normalized, ...prevProducts];
         }
       });
     };
@@ -216,7 +256,7 @@ export const Home: React.FC = () => {
 
   const handleLogout = async () => {
     try {
-      await axios.post(`${API_URL}/api/logout`);
+      await axios.post(`${API_URL}/logout`);
     } catch (err) {
       console.error('Erro ao fazer logout', err);
     } finally {
@@ -235,9 +275,9 @@ export const Home: React.FC = () => {
 
   const handleShare = async (product: Product, e: React.MouseEvent) => {
     e.stopPropagation();
-    const productUrl = `${window.location.origin}/produto/${product.id}?utm_source=whatsapp&utm_medium=social&utm_campaign=compartilhamento_vitrine`;    
-    const precoEfetivo = product.temOferta && product.precoPromocional && Number(product.precoPromocional) > 0 
-      ? Number(product.precoPromocional) 
+    const productUrl = `${window.location.origin}/produto/${product.id}?utm_source=whatsapp&utm_medium=social&utm_campaign=compartilhamento_vitrine`;
+    const precoEfetivo = product.temOferta && product.precoPromocional && Number(product.precoPromocional) > 0
+      ? Number(product.precoPromocional)
       : (parseFloat(product.preco) || 0);
 
     const imagemCapa = product.imagens?.find((img: any) => img.ordem === 0);
@@ -260,7 +300,7 @@ export const Home: React.FC = () => {
           const response = await fetch(imagemUrl);
           const blob = await response.blob();
           const file = new File([blob], 'produto.jpg', { type: blob.type || 'image/jpeg' });
-          
+
           if (navigator.canShare({ files: [file] })) {
             fileToShare = file;
           }
@@ -311,7 +351,7 @@ export const Home: React.FC = () => {
     }
 
     try {
-      const estoqueItem = product.estoques?.find((e: any) => 
+      const estoqueItem = product.estoques?.find((e: any) =>
         e.tamanho?.nome === size && e.cor?.id === corId
       );
 
@@ -364,7 +404,7 @@ export const Home: React.FC = () => {
     if (p.isVisible !== true) return false;
     if (p.ativoGeral === false) return false;
 
-    const matchesSearch = p.nome.toLowerCase().includes(searchTerm.toLowerCase()) || 
+    const matchesSearch = p.nome.toLowerCase().includes(searchTerm.toLowerCase()) ||
                           (p.descricao && p.descricao.toLowerCase().includes(searchTerm.toLowerCase()));
     if (!matchesSearch) return false;
 
@@ -376,8 +416,8 @@ export const Home: React.FC = () => {
     if (filtroNovidade === 'novidades' && !p.isNovidade) return false;
     if (filtroNovidade === 'regulares' && p.isNovidade) return false;
 
-    const precoEfetivo = p.temOferta && p.precoPromocional && Number(p.precoPromocional) > 0 
-      ? Number(p.precoPromocional) 
+    const precoEfetivo = p.temOferta && p.precoPromocional && Number(p.precoPromocional) > 0
+      ? Number(p.precoPromocional)
       : (parseFloat(p.preco) || 0);
     if (precoEfetivo < precoMin || precoEfetivo > precoMax) return false;
 
@@ -391,7 +431,7 @@ export const Home: React.FC = () => {
       const catProd = (p.categoria?.nome || '').toLowerCase();
       const descProd = (p.descricao || '').toLowerCase();
       const termo = filtroGenero.toLowerCase();
-      
+
       const matchGenero = generoProd.includes(termo) || catProd.includes(termo) || descProd.includes(termo);
       if (!matchGenero) return false;
     }
@@ -414,7 +454,7 @@ export const Home: React.FC = () => {
     if (sortBy === 'novidades') {
       return b.id.localeCompare(a.id);
     }
-    
+
     const precoA = a.temOferta && a.precoPromocional && Number(a.precoPromocional) > 0 ? Number(a.precoPromocional) : (parseFloat(a.preco) || 0);
     const precoB = b.temOferta && b.precoPromocional && Number(b.precoPromocional) > 0 ? Number(b.precoPromocional) : (parseFloat(b.preco) || 0);
 
@@ -425,25 +465,21 @@ export const Home: React.FC = () => {
     return 0;
   });
 
+  const hasActiveFilters =
+    filtroTamanho !== 'Todos' ||
+    filtroGenero !== 'Todos' ||
+    filtroCor !== 'Todos' ||
+    filtroNovidade !== 'todos' ||
+    precoMin > 0 ||
+    precoMax < 500;
+
   return (
     <div className={styles.container}>
       <div className={styles.bannerContainer}>
-        <div style={{ position: 'absolute', top: '50%', left: '20px', transform: 'translateY(-50%)', zIndex: 10, display: 'flex', gap: '8px' }}>
-          <button 
+        <div className={styles.bannerLeftActions}>
+          <button
             type="button"
-            className={`${styles.desktopCartButton} ${styles.desktopTopButton}`}
-            style={{ 
-              background: 'rgba(255, 255, 255, 0.95)', 
-              border: '1px solid #cbd5e1', 
-              color: '#C29E7A', 
-              borderRadius: '6px', 
-              fontWeight: 600, 
-              cursor: 'pointer', 
-              boxShadow: '0 2px 4px rgba(0,0,0,0.1)',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px'
-            }}
+            className={`${styles.desktopCartButton} ${styles.desktopTopButton} ${styles.bannerActionBtn}`}
             onClick={() => setIsCategoryDrawerOpen(true)}
           >
             ☰ Menu
@@ -452,18 +488,10 @@ export const Home: React.FC = () => {
 
         <img src="/banner.png" alt="Ninho de Promessas" className={styles.bannerLogo} />
 
-        <div style={{ position: 'absolute', top: '50%', right: '20px', transform: 'translateY(-50%)', display: 'flex', alignItems: 'center', gap: '10px', zIndex: 10 }}>
-          <button 
+        <div className={styles.bannerRightActions}>
+          <button
             type="button"
-            className={`${styles.desktopCartButton} ${styles.desktopCartTopButton}`}
-            style={{ 
-              background: 'rgba(255, 255, 255, 0.95)', 
-              color: '#C29E7A', 
-              border: '1px solid #cbd5e1', 
-              fontWeight: 600, 
-              cursor: 'pointer', 
-              boxShadow: '0 2px 4px rgba(0,0,0,0.1)'
-            }}
+            className={`${styles.desktopCartButton} ${styles.desktopCartTopButton} ${styles.bannerCartBtn}`}
             onClick={() => {
               if (!user) {
                 setIsAuthModalOpen(true);
@@ -476,63 +504,24 @@ export const Home: React.FC = () => {
           </button>
 
           {user ? (
-            <div style={{ position: 'relative' }}>
-              <button 
+            <div className={styles.userMenuWrapper}>
+              <button
                 type="button"
-                className={`${styles.desktopCartButton} ${styles.desktopTopButton}`}
-                style={{ 
-                  background: 'rgba(255, 255, 255, 0.95)', 
-                  border: '1px solid #cbd5e1', 
-                  cursor: 'pointer', 
-                  fontWeight: 600, 
-                  color: '#C29E7A', 
-                  borderRadius: '6px',
-                  boxShadow: '0 2px 4px rgba(0,0,0,0.1)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px'
-                }}
+                className={`${styles.desktopCartButton} ${styles.desktopTopButton} ${styles.bannerUserBtn}`}
                 onClick={() => setIsUserMenuOpen(!isUserMenuOpen)}
               >
                 {user.nome.split(' ')[0]} ▼
               </button>
 
               {isUserMenuOpen && (
-                <div 
-                  style={{
-                    position: 'absolute',
-                    right: 0,
-                    top: '100%',
-                    marginTop: '6px',
-                    backgroundColor: '#ffffff',
-                    border: '1px solid #cbd5e1',
-                    borderRadius: '6px',
-                    boxShadow: '0 4px 12px rgba(0,0,0,0.1)',
-                    width: '160px',
-                    zIndex: 100,
-                    overflow: 'hidden'
-                  }}
-                >
+                <div className={styles.userDropdownMenu}>
                   <button
                     type="button"
                     onClick={() => {
                       setIsUserMenuOpen(false);
                       setIsOrdersOpen(true);
                     }}
-                    style={{
-                      width: '100%',
-                      padding: '10px 14px',
-                      textAlign: 'left',
-                      background: 'none',
-                      border: 'none',
-                      borderBottom: '1px solid #f1f1f1',
-                      cursor: 'pointer',
-                      fontSize: '0.9rem',
-                      color: '#333',
-                      fontWeight: 600
-                    }}
-                    onMouseEnter={(e) => e.currentTarget.style.backgroundColor = '#f8f9fa'}
-                    onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
+                    className={styles.userDropdownItemOrders}
                   >
                     📦 Meus Pedidos
                   </button>
@@ -543,20 +532,7 @@ export const Home: React.FC = () => {
                       setIsUserMenuOpen(false);
                       navigate('/perfil');
                     }}
-                    style={{
-                      width: '100%',
-                      padding: '10px 14px',
-                      textAlign: 'left',
-                      background: 'none',
-                      border: 'none',
-                      borderBottom: '1px solid #f1f1f1',
-                      cursor: 'pointer',
-                      fontSize: '0.9rem',
-                      color: '#333',
-                      fontWeight: 500
-                    }}
-                    onMouseEnter={(e) => e.currentTarget.style.backgroundColor = '#f8f9fa'}
-                    onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
+                    className={styles.userDropdownItemProfile}
                   >
                     ⚙️ Meu Perfil
                   </button>
@@ -564,19 +540,7 @@ export const Home: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleLogout}
-                    style={{
-                      width: '100%',
-                      padding: '10px 14px',
-                      textAlign: 'left',
-                      background: 'none',
-                      border: 'none',
-                      cursor: 'pointer',
-                      fontSize: '0.9rem',
-                      color: '#dc3545',
-                      fontWeight: 600
-                    }}
-                    onMouseEnter={(e) => e.currentTarget.style.backgroundColor = '#f8f9fa'}
-                    onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
+                    className={styles.userDropdownItemLogout}
                   >
                     🚪 Sair da conta
                   </button>
@@ -584,21 +548,9 @@ export const Home: React.FC = () => {
               )}
             </div>
           ) : (
-            <button 
+            <button
               type="button"
-              className={styles.desktopCartButton}
-              style={{ 
-                backgroundColor: '#d6bfa8', 
-                border: '1px solid #cbd5e1', 
-                width: '38px',
-                height: '38px',
-                borderRadius: '50%', 
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer', 
-                boxShadow: '0 2px 4px rgba(0,0,0,0.1)'
-              }}
+              className={`${styles.desktopCartButton} ${styles.guestLoginBtn}`}
               onClick={() => navigate('/login')}
               title="Entrar na sua conta"
             >
@@ -611,23 +563,23 @@ export const Home: React.FC = () => {
         </div>
       </div>
 
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.6rem', padding: '1.2rem 5%', backgroundColor: '#fcfcfc', borderBottom: '1px solid #e2e8f0' }}>
-        <div style={{ display: 'flex', alignItems: 'center', backgroundColor: '#ffffff', border: '1px solid #ced4da', borderRadius: '20px', padding: '0.5rem 1.2rem', width: '100%', maxWidth: '450px', boxShadow: '0 2px 6px rgba(0,0,0,0.03)' }}>
-          <span style={{ marginRight: '8px', color: '#D7B796' }}>🔍</span>
+      <div className={styles.searchBarSection}>
+        <div className={styles.searchBox}>
+          <span className={styles.searchBoxIcon}>🔍</span>
           <input
             type="text"
             placeholder="O que você está procurando ?"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            style={{ border: 'none', background: 'transparent', outline: 'none', width: '100%', fontSize: '0.95rem', color: '#333' }}
+            className={styles.searchBoxInput}
           />
         </div>
 
-        {(filtroTamanho !== 'Todos' || filtroGenero !== 'Todos' || filtroCor !== 'Todos' || filtroNovidade !== 'todos' || precoMin > 0 || precoMax < 500) && (
-          <div style={{ fontSize: '0.85rem', color: '#666', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+        {hasActiveFilters && (
+          <div className={styles.activeFiltersBar}>
             <span>Filtros ativos aplicados.</span>
-            <button 
-              type="button" 
+            <button
+              type="button"
               onClick={() => {
                 setPrecoMin(0);
                 setPrecoMax(500);
@@ -636,7 +588,7 @@ export const Home: React.FC = () => {
                 setFiltroCor('Todos');
                 setFiltroNovidade('todos');
               }}
-              style={{ background: 'none', border: 'none', color: '#D7B796', cursor: 'pointer', fontSize: '0.85rem', fontWeight: 'bold', textDecoration: 'underline' }}
+              className={styles.clearFiltersBtn}
             >
               Limpar Todos os Filtros
             </button>
@@ -649,7 +601,7 @@ export const Home: React.FC = () => {
           <div className={styles.filterDrawerContent} onClick={(e) => e.stopPropagation()}>
             <div className={styles.filterDrawerHeader}>
               <h3>Filtros de Busca</h3>
-              <button type="button" onClick={() => setIsFilterDrawerOpen(false)} style={{ background: 'none', border: 'none', fontSize: '1.3rem', cursor: 'pointer' }}>×</button>
+              <button type="button" onClick={() => setIsFilterDrawerOpen(false)} className={styles.filterCloseBtn}>×</button>
             </div>
 
             <div className={styles.filterGroup}>
@@ -660,9 +612,9 @@ export const Home: React.FC = () => {
                   { id: 'novidades', label: '⭐ Apenas Novidades' },
                   { id: 'regulares', label: '📦 Regulares' }
                 ].map(item => (
-                  <button 
+                  <button
                     key={item.id}
-                    type="button" 
+                    type="button"
                     className={`${styles.filterChip} ${filtroNovidade === item.id ? styles.filterChipActive : ''}`}
                     onClick={() => setFiltroNovidade(item.id)}
                   >
@@ -676,25 +628,25 @@ export const Home: React.FC = () => {
               <label className={styles.filterGroupLabel}>
                 Faixa de Preço: <strong>R$ {precoMin.toFixed(2)}</strong> até <strong>R$ {precoMax.toFixed(2)}</strong>
               </label>
-              
+
               <div className={styles.dualSliderContainer}>
                 <div className={styles.dualSliderTrack}></div>
-                <div 
-                  className={styles.dualSliderRange} 
-                  style={{ 
-                    left: `${(precoMin / 500) * 100}%`, 
-                    right: `${100 - (precoMax / 500) * 100}%` 
+                <div
+                  className={styles.dualSliderRange}
+                  style={{
+                    left: `${(precoMin / 500) * 100}%`,
+                    right: `${100 - (precoMax / 500) * 100}%`
                   }}
                 ></div>
-                <input 
-                  type="range" min="0" max="500" step="10" value={precoMin} 
+                <input
+                  type="range" min="0" max="500" step="10" value={precoMin}
                   onChange={(e) => { const val = Number(e.target.value); if (val <= precoMax - 10) setPrecoMin(val); }}
-                  className={styles.dualSliderInput} style={{ zIndex: precoMin > 400 ? 3 : 2 }}
+                  className={`${styles.dualSliderInput} ${precoMin > 400 ? styles.sliderHighZ : styles.sliderBaseZ}`}
                 />
-                <input 
-                  type="range" min="0" max="500" step="10" value={precoMax} 
+                <input
+                  type="range" min="0" max="500" step="10" value={precoMax}
                   onChange={(e) => { const val = Number(e.target.value); if (val >= precoMin + 10) setPrecoMax(val); }}
-                  className={styles.dualSliderInput} style={{ zIndex: 2 }}
+                  className={`${styles.dualSliderInput} ${styles.sliderBaseZ}`}
                 />
               </div>
             </div>
@@ -702,17 +654,17 @@ export const Home: React.FC = () => {
             <div className={styles.filterGroup}>
               <label className={styles.filterGroupLabel}>Tamanho</label>
               <div className={styles.filterSizeGrid}>
-                <button 
-                  type="button" 
+                <button
+                  type="button"
                   className={`${styles.filterChip} ${filtroTamanho === 'Todos' ? styles.filterChipActive : ''}`}
                   onClick={() => setFiltroTamanho('Todos')}
                 >
                   Todos
                 </button>
                 {sortedDbSizes.map(tamanho => (
-                  <button 
+                  <button
                     key={tamanho}
-                    type="button" 
+                    type="button"
                     className={`${styles.filterChip} ${filtroTamanho === tamanho ? styles.filterChipActive : ''}`}
                     onClick={() => setFiltroTamanho(tamanho)}
                   >
@@ -726,9 +678,9 @@ export const Home: React.FC = () => {
               <label className={styles.filterGroupLabel}>Gênero</label>
               <div className={styles.filterSizeGrid}>
                 {['Todos', 'Masculino', 'Feminino', 'Unissex'].map(genero => (
-                  <button 
+                  <button
                     key={genero}
-                    type="button" 
+                    type="button"
                     className={`${styles.filterChip} ${filtroGenero === genero ? styles.filterChipActive : ''}`}
                     onClick={() => setFiltroGenero(genero)}
                   >
@@ -741,8 +693,8 @@ export const Home: React.FC = () => {
             <div className={styles.filterGroup}>
               <label className={styles.filterGroupLabel}>Cor</label>
               <div className={styles.filterColorList}>
-                <button 
-                  type="button" 
+                <button
+                  type="button"
                   className={`${styles.filterChip} ${filtroCor === 'Todos' ? styles.filterChipActive : ''}`}
                   onClick={() => setFiltroCor('Todos')}
                 >
@@ -751,9 +703,9 @@ export const Home: React.FC = () => {
                 {dbColorsList.map((cor: any) => {
                   const isSelected = filtroCor === cor.id;
                   return (
-                    <button 
+                    <button
                       key={cor.id}
-                      type="button" 
+                      type="button"
                       className={`${styles.filterColorItem} ${isSelected ? styles.filterChipActive : ''}`}
                       onClick={() => setFiltroCor(cor.id)}
                     >
@@ -766,8 +718,8 @@ export const Home: React.FC = () => {
             </div>
 
             <div className={styles.filterActionsFooter}>
-              <button 
-                type="button" 
+              <button
+                type="button"
                 className={styles.actionButton}
                 onClick={() => setIsFilterDrawerOpen(false)}
               >
@@ -779,29 +731,17 @@ export const Home: React.FC = () => {
       )}
 
       <main className={styles.productsSection}>
-        <div style={{ marginBottom: '1.5rem', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-          <button 
+        <div className={styles.toolbarRow}>
+          <button
             type="button"
-            style={{ 
-              background: 'rgba(255, 255, 255, 0.95)', 
-              border: '1px solid #cbd5e1', 
-              color: '#C29E7A', 
-              borderRadius: '6px', 
-              fontWeight: 600, 
-              cursor: 'pointer', 
-              padding: '0.5rem 1.2rem',
-              boxShadow: '0 2px 4px rgba(0,0,0,0.05)',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px'
-            }}
+            className={styles.filterTriggerBtn}
             onClick={() => setIsFilterDrawerOpen(true)}
           >
             Filtros {filtroNovidade !== 'todos' ? '(1 Ativo)' : ''}
           </button>
 
-          <select 
-            value={sortBy} 
+          <select
+            value={sortBy}
             onChange={(e) => setSortBy(e.target.value)}
             className={styles.sortSelect}
           >
@@ -817,7 +757,7 @@ export const Home: React.FC = () => {
         <h2>Produtos em Destaque</h2>
         <div className={styles.grid}>
           {sortedAndFilteredProducts.length === 0 ? (
-            <p style={{ color: '#666', gridColumn: '1 / -1', textAlign: 'center', padding: '2rem 0' }}>
+            <p className={styles.emptyProductsMessage}>
               Nenhum produto encontrado com os filtros selecionados.
             </p>
           ) : (
@@ -837,10 +777,10 @@ export const Home: React.FC = () => {
               }) || [];
 
               const listaImagensOrdenadas = [...imagensDaCorSelecionada].sort((a, b) => (a.ordem ?? 0) - (b.ordem ?? 0));
-              const listaImagensCard = listaImagensOrdenadas.length > 0 
-                ? listaImagensOrdenadas 
+              const listaImagensCard = listaImagensOrdenadas.length > 0
+                ? listaImagensOrdenadas
                 : [...(product.imagens || [])].sort((a, b) => (a.ordem ?? 0) - (b.ordem ?? 0));
-              
+
               const cardImgIndex = cardImageIndexes[product.id] || 0;
               const imagemAtualCardUrl = listaImagensCard[cardImgIndex]?.url || listaImagensCard[0]?.url || '';
               const imageUrl = getImageUrl(imagemAtualCardUrl);
@@ -848,13 +788,13 @@ export const Home: React.FC = () => {
               const tamanhosDoCard = product.estoques?.filter((item: any) => {
                 return !currentCardColor || item.cor?.id === currentCardColor;
               }) || [];
-              
-              const rawAvailableSizes = tamanhosDoCard.length > 0 
+
+              const rawAvailableSizes = tamanhosDoCard.length > 0
                 ? Array.from(new Set(tamanhosDoCard.map((e: any) => e.tamanho?.nome).filter(Boolean)))
-                : (product.estoques && product.estoques.length > 0 
+                : (product.estoques && product.estoques.length > 0
                     ? Array.from(new Set(product.estoques.map((e: any) => e.tamanho?.nome).filter(Boolean)))
                     : ['U']);
-              
+
               const availableSizes = sortSizes(rawAvailableSizes as string[]);
 
               const chosenSize = selectedSizes[product.id];
@@ -864,7 +804,7 @@ export const Home: React.FC = () => {
 
               return (
                 <div key={product.id} className={styles.productCard}>
-                  
+
                   {(() => {
                     const estoqueTotal = product.estoques
                       ?.filter((item: any) => !currentCardColor || item.cor?.id === currentCardColor)
@@ -893,11 +833,11 @@ export const Home: React.FC = () => {
                     );
                   })()}
 
-                  <div className={styles.imageContainer} style={{ position: 'relative' }}>
-                    <img 
-                      src={imageUrl} 
-                      alt={product.nome} 
-                      className={styles.productImage} 
+                  <div className={styles.imageContainer}>
+                    <img
+                      src={imageUrl}
+                      alt={product.nome}
+                      className={styles.productImage}
                       onClick={() => navigate(`/produto/${product.id}`)}
                     />
 
@@ -912,11 +852,7 @@ export const Home: React.FC = () => {
                               [product.id]: cardImgIndex === 0 ? listaImagensCard.length - 1 : cardImgIndex - 1
                             }));
                           }}
-                          style={{
-                            position: 'absolute', top: '50%', left: '8px', transform: 'translateY(-50%)',
-                            background: 'rgba(0,0,0,0.5)', color: '#fff', border: 'none', borderRadius: '50%',
-                            width: '28px', height: '28px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.9rem', zIndex: 5
-                          }}
+                          className={`${styles.carouselArrowBtn} ${styles.carouselArrowPrev}`}
                         >
                           ‹
                         </button>
@@ -929,11 +865,7 @@ export const Home: React.FC = () => {
                               [product.id]: cardImgIndex === listaImagensCard.length - 1 ? 0 : cardImgIndex + 1
                             }));
                           }}
-                          style={{
-                            position: 'absolute', top: '50%', right: '8px', transform: 'translateY(-50%)',
-                            background: 'rgba(0,0,0,0.5)', color: '#fff', border: 'none', borderRadius: '50%',
-                            width: '28px', height: '28px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.9rem', zIndex: 5
-                          }}
+                          className={`${styles.carouselArrowBtn} ${styles.carouselArrowNext}`}
                         >
                           ›
                         </button>
@@ -943,18 +875,18 @@ export const Home: React.FC = () => {
 
                   <div className={styles.productInfo}>
                     <h3 onClick={() => navigate(`/produto/${product.id}`)}>{product.nome}</h3>
-                    
+
                     <div className={styles.rating}>
                       {Array.from({ length: 5 }).map((_, i) => <span key={i} className={styles.star}>★</span>)}
                       <span className={styles.ratingText}> (5.0)</span>
                     </div>
 
                     {emOferta ? (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', margin: '8px 0' }}>
-                        <span style={{ textDecoration: 'line-through', color: '#888', fontSize: '0.85rem' }}>
+                      <div className={styles.offerPriceBlock}>
+                        <span className={styles.oldPriceCard}>
                           R$ {numericPrice.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                         </span>
-                        <span className={styles.price} style={{ color: '#D7B796', fontWeight: 'bold' }}>
+                        <span className={`${styles.price} ${styles.offerPriceHighlight}`}>
                           R$ {precoPromocional.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                         </span>
                       </div>
@@ -965,7 +897,7 @@ export const Home: React.FC = () => {
                     )}
 
                     {coresCardList.length > 0 && (
-                      <div className={styles.sizeContainer} style={{ marginTop: '8px', marginBottom: '8px' }}>
+                      <div className={`${styles.sizeContainer} ${styles.cardColorsSpacing}`}>
                         <span className={styles.sizeLabel}>Selecione a cor:</span>
                         <div className={styles.cardColorsRow}>
                           {coresCardList.map((c: any) => {
@@ -1016,7 +948,6 @@ export const Home: React.FC = () => {
                               disabled={!temEstoque}
                               title={!temEstoque ? 'Tamanho esgotado' : `Selecionar tamanho ${size}`}
                               className={`${styles.sizeBadge} ${isSelected ? styles.selectedSizeBadge : ''} ${!temEstoque ? styles.sizeBadgeDisabled : ''}`}
-                              style={!temEstoque ? { opacity: 0.45, textDecoration: 'line-through', cursor: 'not-allowed' } : undefined}
                               onClick={() => {
                                 if (!temEstoque) return;
                                 setSelectedSizes(prev => ({
@@ -1032,11 +963,10 @@ export const Home: React.FC = () => {
                       </div>
                     </div>
 
-                    <div style={{ display: 'flex', gap: '8px', marginTop: '10px' }}>
-                      <button 
-                        className={styles.shareButton} 
+                    <div className={styles.cardActionsRow}>
+                      <button
+                        className={`${styles.shareButton} ${styles.cardActionHalf}`}
                         type="button"
-                        style={{ flex: 1, marginTop: 0 }}
                         onClick={() => {
                           handleAddToCart(product, chosenSize, currentCardColor);
                         }}
@@ -1045,24 +975,23 @@ export const Home: React.FC = () => {
                         🛒 Carrinho
                       </button>
 
-                      <button 
-                        className={styles.shareButton} 
+                      <button
+                        className={`${styles.shareButton} ${styles.cardActionHalf}`}
                         type="button"
-                        style={{ flex: 1, marginTop: 0 }}
                         onClick={(e) => handleShare(product, e)}
                         title="Compartilhar produto"
                       >
                         🔗 Compartilhar
                       </button>
                     </div>
-                    
-                    <button 
-                      className={styles.buyButton} 
+
+                    <button
+                      className={styles.buyButton}
                       type="button"
-                      onClick={async () => { 
+                      onClick={async () => {
                         const success = await handleAddToCart(product, chosenSize, currentCardColor);
                         if (success) {
-                          setIsCheckoutOpen(true); 
+                          setIsCheckoutOpen(true);
                         }
                       }}
                     >
@@ -1078,34 +1007,27 @@ export const Home: React.FC = () => {
 
       {/* DRAWER LATERAL DE NAVEGAÇÃO E MEUS PEDIDOS */}
       {isCategoryDrawerOpen && (
-        <div 
+        <div
           onClick={() => setIsCategoryDrawerOpen(false)}
-          style={{
-            position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
-            backgroundColor: 'rgba(0,0,0,0.5)', zIndex: 3000, display: 'flex', justifyContent: 'flex-start'
-          }}
+          className={styles.navDrawerOverlay}
         >
-          <div 
+          <div
             onClick={(e) => e.stopPropagation()}
-            style={{
-              width: '280px', maxWidth: '80%', height: '100%', backgroundColor: '#ffffff',
-              boxShadow: '4px 0 15px rgba(0,0,0,0.15)', display: 'flex', flexDirection: 'column', zIndex: 3001
-            }}
+            className={styles.navDrawerPanel}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '1.2rem 1.5rem', borderBottom: '1px solid #eee' }}>
-              <h3 style={{ margin: 0, fontSize: '1.2rem', color: '#222', fontWeight: 700 }}>Menu da Loja</h3>
-              <button 
-                type="button" 
+            <div className={styles.navDrawerHeader}>
+              <h3 className={styles.navDrawerTitle}>Menu da Loja</h3>
+              <button
+                type="button"
                 onClick={() => setIsCategoryDrawerOpen(false)}
-                style={{ background: 'none', border: 'none', fontSize: '1.4rem', cursor: 'pointer', color: '#666' }}
+                className={styles.navDrawerCloseBtn}
               >
                 ✕
               </button>
             </div>
 
-            <div style={{ flex: 1, overflowY: 'auto', padding: '1rem 0' }}>
-              
-              <div style={{ padding: '0 15px 12px 15px', borderBottom: '1px solid #f1f5f9', marginBottom: '8px' }}>
+            <div className={styles.navDrawerBody}>
+              <div className={styles.navOrdersWrapper}>
                 <button
                   type="button"
                   onClick={() => {
@@ -1116,28 +1038,13 @@ export const Home: React.FC = () => {
                       setIsOrdersOpen(true);
                     }
                   }}
-                  style={{
-                    width: '100%',
-                    padding: '12px 16px',
-                    backgroundColor: '#D7B796',
-                    color: '#ffffff',
-                    border: 'none',
-                    borderRadius: '8px',
-                    fontWeight: 700,
-                    fontSize: '0.95rem',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '8px',
-                    boxShadow: '0 2px 6px rgba(215, 183, 150, 0.4)'
-                  }}
+                  className={styles.navOrdersBtn}
                 >
                   📦 Meus Pedidos
                 </button>
               </div>
 
-              <span style={{ display: 'block', padding: '8px 20px', fontSize: '0.75rem', fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase' }}>
+              <span className={styles.navSectionHeading}>
                 Categorias
               </span>
 
@@ -1148,13 +1055,7 @@ export const Home: React.FC = () => {
                   setIsCategoryDrawerOpen(false);
                   window.scrollTo({ top: 0, behavior: 'smooth' });
                 }}
-                style={{
-                  width: '100%', padding: '12px 20px', textAlign: 'left',
-                  background: selectedCategory === 'Todos' ? '#FAF7F2' : 'transparent',
-                  border: 'none', borderLeft: selectedCategory === 'Todos' ? '4px solid #D7B796' : '4px solid transparent',
-                  cursor: 'pointer', fontSize: '1rem', color: selectedCategory === 'Todos' ? '#D7B796' : '#333',
-                  fontWeight: selectedCategory === 'Todos' ? 600 : 400
-                }}
+                className={`${styles.navCategoryItem} ${selectedCategory === 'Todos' ? styles.navCategoryItemActive : ''}`}
               >
                 Todos os Produtos
               </button>
@@ -1170,13 +1071,7 @@ export const Home: React.FC = () => {
                       setIsCategoryDrawerOpen(false);
                       window.scrollTo({ top: 0, behavior: 'smooth' });
                     }}
-                    style={{
-                      width: '100%', padding: '12px 20px', textAlign: 'left',
-                      background: isSelected ? '#FAF7F2' : 'transparent',
-                      border: 'none', borderLeft: isSelected ? '4px solid #D7B796' : '4px solid transparent',
-                      cursor: 'pointer', fontSize: '1rem', color: isSelected ? '#D7B796' : '#333',
-                      fontWeight: isSelected ? 600 : 400
-                    }}
+                    className={`${styles.navCategoryItem} ${isSelected ? styles.navCategoryItemActive : ''}`}
                   >
                     {cat.nome}
                   </button>
@@ -1188,13 +1083,13 @@ export const Home: React.FC = () => {
       )}
 
       {/* Pop-up de Autenticação */}
-      <AuthModal 
+      <AuthModal
         isOpen={isAuthModalOpen}
         onClose={() => setIsAuthModalOpen(false)}
       />
 
       {/* Modal Acompanhamento de Pedidos */}
-      <OrdersModal 
+      <OrdersModal
         isOpen={isOrdersOpen}
         onClose={() => setIsOrdersOpen(false)}
         apiUrl={API_URL}
@@ -1202,7 +1097,7 @@ export const Home: React.FC = () => {
       />
 
       {/* CartDrawer Responsivo com Cálculo de Frete */}
-      <CartDrawer 
+      <CartDrawer
         isOpen={isCartOpen}
         onClose={() => setIsCartOpen(false)}
         onOpenCheckout={() => setIsCheckoutOpen(true)}
@@ -1210,13 +1105,13 @@ export const Home: React.FC = () => {
       />
 
       {isCheckoutOpen && (
-        <CheckoutModal 
-          onClose={() => setIsCheckoutOpen(false)} 
+        <CheckoutModal
+          onClose={() => setIsCheckoutOpen(false)}
           onPaymentSuccess={() => {
             setIsCheckoutOpen(false);
             setIsOrdersOpen(true);
           }}
-          total={subtotalSelecionados} 
+          total={subtotalSelecionados}
         />
       )}
 

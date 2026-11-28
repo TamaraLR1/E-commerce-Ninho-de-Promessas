@@ -1,14 +1,16 @@
 import 'dotenv/config';
 import express from 'express';
 import http from 'http';
+import path from 'path';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
+
 import { authRoutes } from './routes/authRoutes';
 import adminRoutes from './routes/adminRoutes';
 import categoriaRoutes from './routes/categoriaRoutes';
 import tamanhoRoutes from './routes/tamanhoRoutes';
 import corRoutes from './routes/corRoutes';
-import {produtoRoutes} from './routes/produtoRoutes';
+import { produtoRoutes } from './routes/produtoRoutes';
 import estoqueRoutes from './routes/estoqueRoutes';
 import motivoRoutes from './routes/motivoRoutes';
 import { pagamentoRoutes } from './routes/pagamentoRoutes';
@@ -21,10 +23,7 @@ import checkoutRoutes from './routes/checkoutRoutes';
 import { empresaRoutes } from './routes/empresaRoutes';
 import notaFiscalRoutes from './routes/notaFiscalRoutes';
 
-import path from 'path';
 import { initSocket, socketMiddleware } from './socket';
-
-// IMPORTUE O SEU WORKER AQUI (ajuste o caminho se necessário)
 import { iniciarWorkerExpiracaoPedidos } from './jobs/expiracaoPedidosJob';
 import { iniciarWorkerFilaNfe } from './jobs/nfeFilaWorker';
 
@@ -35,26 +34,52 @@ initSocket(server);
 
 const UPLOADS_PATH = path.join(__dirname, '..', 'uploads');
 
-app.use(express.json());
+const extraOrigins = (process.env.CORS_ORIGINS || '')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+const allowedOrigins = Array.from(
+  new Set(
+    [
+      'http://localhost:5173',
+      'http://localhost:5174',
+      process.env.FRONTEND_URL,
+      process.env.ADMIN_URL,
+      ...extraOrigins,
+    ].filter((origin): origin is string => Boolean(origin && origin.trim()))
+  )
+);
+
+app.use(
+  express.json({
+    verify: (req, _res, buf) => {
+      (req as any).rawBody = buf;
+    },
+  })
+);
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
 
-const allowedOrigins = [
-  'http://localhost:5173',
-  'http://localhost:5174',
-  'https://ninho.tamaralr.com.br',
-  'https://painelninho.tamaralr.com.br'
-];
-
-app.use(cors({
-  origin: allowedOrigins,
-  credentials: true
-}));
+app.use(
+  cors({
+    origin: allowedOrigins,
+    credentials: true,
+  })
+);
 
 app.use(socketMiddleware);
 
 // Garante que o CORS seja aplicado nas imagens estáticas da pasta uploads
-app.use('/uploads', cors({ origin: allowedOrigins, credentials: true }), express.static(UPLOADS_PATH));
+app.use(
+  '/uploads',
+  cors({ origin: allowedOrigins, credentials: true }),
+  express.static(UPLOADS_PATH)
+);
+
+app.get('/api/health', (_req, res) => {
+  res.status(200).json({ status: 'ok', service: 'ninho-de-promessas-api' });
+});
 
 app.use('/api', authRoutes);
 app.use('/api', adminRoutes);
@@ -78,8 +103,7 @@ const PORT = Number(process.env.PORT) || 3333;
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`Servidor rodando na porta ${PORT}`);
-  
-  // INICIA O WORKER LOGO APÓS O SERVIDOR SUBIR
+
   iniciarWorkerExpiracaoPedidos();
   iniciarWorkerFilaNfe();
 });

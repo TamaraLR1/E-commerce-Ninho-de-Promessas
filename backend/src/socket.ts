@@ -1,21 +1,36 @@
 import { Server } from 'socket.io';
 import http from 'http';
+import { NextFunction, Request, Response } from 'express';
 
 let io: Server;
+
+function getAllowedOrigins(): string[] {
+  const extraOrigins = (process.env.CORS_ORIGINS || '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+
+  return Array.from(
+    new Set(
+      [
+        'http://localhost:5173',
+        'http://localhost:5174',
+        process.env.FRONTEND_URL,
+        process.env.ADMIN_URL,
+        ...extraOrigins,
+      ].filter((origin): origin is string => Boolean(origin && origin.trim()))
+    )
+  );
+}
 
 export function initSocket(server: http.Server) {
   io = new Server(server, {
     cors: {
-      origin: [
-        'http://localhost:5173',
-        'http://localhost:5174',
-        'https://ninho.tamaralr.com.br',
-        'https://painelninho.tamaralr.com.br'
-      ],
+      origin: getAllowedOrigins(),
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
-      credentials: true
+      credentials: true,
     },
-    transports: ['polling', 'websocket'] // O polling deve vir primeiro para o Cloudflare Tunnel fazer o upgrade seguro
+    transports: ['polling', 'websocket'], // O polling deve vir primeiro para o Cloudflare Tunnel fazer o upgrade seguro
   });
 
   io.on('connection', (socket) => {
@@ -30,7 +45,7 @@ export function initSocket(server: http.Server) {
       }
     });
 
-    // Evento para o cliente sair da sala ao desconectar/deslogar (opcional)
+    // Evento para o cliente sair da sala ao desconectar/deslogar
     socket.on('leaveUserRoom', (userId: number | string) => {
       if (userId) {
         const room = `usuario_${userId}`;
@@ -47,12 +62,12 @@ export function initSocket(server: http.Server) {
   return io;
 }
 
-export function socketMiddleware(req: any, res: any, next: any) {
-  req.io = io;
+export function socketMiddleware(req: Request, _res: Response, next: NextFunction) {
+  (req as any).io = io;
   next();
 }
 
-export function getIO() {
+export function getIO(): Server {
   if (!io) {
     throw new Error('Socket.io não foi inicializado!');
   }

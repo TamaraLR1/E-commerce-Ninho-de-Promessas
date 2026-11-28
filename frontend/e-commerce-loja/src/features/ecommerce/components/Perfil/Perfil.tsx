@@ -5,10 +5,14 @@ import styles from './Perfil.module.css';
 
 axios.defaults.withCredentials = true;
 
-const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-const API_URL = isLocal
-  ? 'http://localhost:3333'
-  : 'https://ninhoback.tamaralr.com.br';
+const isDev = import.meta.env.VITE_APP_ENV === 'development';
+
+const RAW_API_URL: string =
+  (isDev ? import.meta.env.VITE_API_URL_DEV : import.meta.env.VITE_API_URL) ||
+  import.meta.env.VITE_API_URL ||
+  'https://api.ninhodepromessas.com.br';
+
+const API_URL = `${RAW_API_URL.replace(/\/+$/, '').replace(/\/api$/, '')}/api`;
 
 type IndicadorIE = 'CONTRIBUINTE' | 'ISENTO' | 'NAO_CONTRIBUINTE';
 
@@ -116,7 +120,7 @@ export const Perfil: React.FC = () => {
   useEffect(() => {
     const fetchPerfil = async () => {
       try {
-        const response = await axios.get<any>(`${API_URL}/api/perfil`);
+        const response = await axios.get<any>(`${API_URL}/perfil`);
         if (response.data && response.data.user) {
           const u = response.data.user;
           const dataNascStr = u.dataNascimento ? String(u.dataNascimento).substring(0, 10) : '';
@@ -267,7 +271,7 @@ export const Perfil: React.FC = () => {
     setSaving(true);
 
     try {
-      await axios.put(`${API_URL}/api/perfil`, formData);
+      await axios.put(`${API_URL}/perfil`, formData);
       setMessage({ text: 'Dados pessoais atualizados com sucesso!', type: 'success' });
     } catch (error: any) {
       setMessage({
@@ -294,7 +298,7 @@ export const Perfil: React.FC = () => {
     setSavingEmpresa(true);
 
     try {
-      const response = await axios.put(`${API_URL}/api/empresa`, empresaData);
+      const response = await axios.put(`${API_URL}/empresa`, empresaData);
       setPossuiEmpresa(true);
       if (response.data?.empresa?.cnpj) {
         setEmpresaData(prev => ({ ...prev, cnpj: response.data.empresa.cnpj }));
@@ -315,7 +319,7 @@ export const Perfil: React.FC = () => {
 
   const handleLogout = async () => {
     try {
-      await axios.post(`${API_URL}/api/logout`);
+      await axios.post(`${API_URL}/logout`);
     } catch (err) {
       console.error('Erro ao terminar sessão', err);
     } finally {
@@ -325,7 +329,7 @@ export const Perfil: React.FC = () => {
 
   if (loading) {
     return (
-      <div className={styles.container} style={{ justifyContent: 'center', alignItems: 'center' }}>
+      <div className={`${styles.container} ${styles.loadingContainer}`}>
         <p>A carregar informações do perfil...</p>
       </div>
     );
@@ -509,7 +513,7 @@ export const Perfil: React.FC = () => {
         </div>
 
         {/* CARD 2: DADOS DA EMPRESA (PESSOA JURÍDICA / NF-e) */}
-        <div className={styles.card} style={{ marginTop: '1.75rem' }}>
+        <div className={`${styles.card} ${styles.companyCard}`}>
           <div className={styles.companyHeader}>
             <div>
               <h2 className={styles.sectionTitle}>Dados da Empresa (Pessoa Jurídica / NF-e)</h2>
@@ -632,7 +636,7 @@ export const Perfil: React.FC = () => {
                       required
                     />
                     {loadingCepEmpresa && (
-                      <small style={{ color: '#8f7254', fontSize: '0.78rem' }}>Buscando CEP...</small>
+                      <small className={styles.cepLoadingText}>Buscando CEP...</small>
                     )}
                   </div>
 

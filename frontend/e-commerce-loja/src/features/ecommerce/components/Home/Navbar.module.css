@@ -163,6 +163,17 @@
   background-color: #f1f5f9;
   color: #7a9974;
 }
+.activeCategoryBar {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+}
+
+.activeCategoryText {
+  font-size: 0.85rem;
+  color: #666;
+  align-self: center;
+}
 
 /* Responsividade Mobile */
 @media (max-width: 768px) {

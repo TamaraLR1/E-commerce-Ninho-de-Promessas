@@ -269,6 +269,20 @@
   border: 1px solid #f5c6cb;
 }
 
+.loadingContainer {
+  justify-content: center;
+  align-items: center;
+}
+
+.companyCard {
+  margin-top: 1.75rem;
+}
+
+.cepLoadingText {
+  color: #8f7254;
+  font-size: 0.78rem;
+}
+
 @media (max-width: 600px) {
   .formGrid {
     grid-template-columns: 1fr;

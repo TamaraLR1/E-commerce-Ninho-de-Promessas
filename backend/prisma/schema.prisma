@@ -42,12 +42,27 @@ model User {
   updatedAt        DateTime  @updatedAt
 
   // Relações
-  empresa          Empresa?
-  enderecos        Endereco[]
-  pedidos          Pedido[]
-  carrinho         Carrinho?
+  empresa             Empresa?
+  enderecos           Endereco[]
+  pedidos             Pedido[]
+  carrinho            Carrinho?
+  passwordResetTokens PasswordResetToken[]
 
   @@map("users")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid())
+  userId    Int
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("password_reset_tokens")
 }
 
 model Empresa {

@@ -10,8 +10,10 @@ const mpAccessToken = process.env.MERCADOPAGO_ACCESS_TOKEN ||
     'APP_USR-6241648762325115-101109-22bbdb4d167baad86cf6c9f6f2776dc8-3529610690';
 const client = new mercadopago_1.MercadoPagoConfig({ accessToken: mpAccessToken });
 const paymentClient = new mercadopago_1.Payment(client);
-// URL base do Backend em produção para o Webhook
-const BACKEND_URL = process.env.BACKEND_URL || 'https://ninhoback.tamaralr.com.br';
+// URL base do Backend para o Webhook
+const BACKEND_URL = (process.env.BACKEND_URL ||
+    process.env.API_URL ||
+    `http://localhost:${Number(process.env.PORT) || 3333}`).replace(/\/+$/, '');
 async function enfileirarNfeAssincrona(pedidoId, origem) {
     try {
         await (0, blingService_1.enfileirarNfeDoPedido)(pedidoId);
@@ -54,8 +56,8 @@ function valorCaractereCnpjMp(char) {
     return 0;
 }
 /**
- * Mantém o CNPJ alfanumérico intacto no banco/NF-e, mas gera 14 dígitos
- * numéricos para o campo payer.identification exigido pelo Mercado Pago.
+- Mantém o CNPJ alfanumérico intacto no banco/NF-e, mas gera 14 dígitos
+- numéricos para o campo payer.identification exigido pelo Mercado Pago.
  */
 function resolverDocumentoParaMercadoPago(usarPJ, cnpjAlfanumerico, cpfNumerico) {
     if (!usarPJ) {

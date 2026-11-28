@@ -5,44 +5,52 @@ import styles from './LoginForm.module.css';
 
 axios.defaults.withCredentials = true;
 
-const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-const API_URL = isLocal 
-  ? 'http://localhost:3333' 
-  : 'https://ninhoback.tamaralr.com.br';
+const isDev = import.meta.env.VITE_APP_ENV === 'development';
+
+const RAW_API_URL: string =
+  (isDev ? import.meta.env.VITE_API_URL_DEV : import.meta.env.VITE_API_URL) ||
+  import.meta.env.VITE_API_URL ||
+  'https://api.ninhodepromessas.com.br';
+
+const ASSETS_BASE_URL: string = RAW_API_URL.replace(/\/+$/, '').replace(/\/api$/, '');
+const API_URL: string = `${ASSETS_BASE_URL}/api`;
 
 export const LoginForm: React.FC = () => {
   const navigate = useNavigate();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setErrorMessage(null);
-    
+    setLoading(true);
+
     try {
-      const response = await axios.post(`${API_URL}/api/login`, {
+      const response = await axios.post(`${API_URL}/login`, {
         email,
-        senha: password
+        senha: password,
       });
 
       if (response.status === 200) {
-        navigate('/'); // Redireciona para a home, onde o useEffect vai puxar o /api/perfil com o cookie salvo
+        navigate('/');
       }
     } catch (error: any) {
       setErrorMessage(error.response?.data?.error || 'Erro ao realizar login.');
+    } finally {
+      setLoading(false);
     }
   };
 
   return (
     <div className={styles.container}>
-      
       {/* LADO ESQUERDO: Formulário de Entrada */}
       <div className={styles.leftSide}>
         <span className={styles.backLink} onClick={() => navigate('/')}>
           ← Voltar para a loja
         </span>
-        
+
         <h2 className={styles.title}>Acesse sua conta</h2>
         <p className={styles.subtitle}>Insira suas credenciais para gerenciar suas compras</p>
 
@@ -73,14 +81,23 @@ export const LoginForm: React.FC = () => {
             />
           </div>
 
+          <div className={styles.forgotRow}>
+            <span
+              className={styles.forgotLink}
+              onClick={() => navigate('/esqueci-senha')}
+            >
+              Esqueci minha senha
+            </span>
+          </div>
+
           {errorMessage && (
-            <p style={{ color: '#d9534f', fontSize: '0.9rem', marginBottom: '15px' }}>
+            <p className={styles.errorText} role="alert">
               {errorMessage}
             </p>
           )}
 
-          <button type="submit" className={styles.loginButton}>
-            Entrar na Conta
+          <button type="submit" className={styles.loginButton} disabled={loading}>
+            {loading ? 'Entrando...' : 'Entrar na Conta'}
           </button>
         </form>
 
@@ -95,10 +112,10 @@ export const LoginForm: React.FC = () => {
       {/* LADO DIREITO: Gradiente Dourado & Logotipo Fixa */}
       <div className={styles.rightSide}>
         <div className={styles.brandLogoContainer}>
-          <img 
-            src="/banner.png" 
-            alt="Ninho de Promessas" 
-            className={styles.brandLogoImage} 
+          <img
+            src="/banner.png"
+            alt="Ninho de Promessas"
+            className={styles.brandLogoImage}
           />
           <p className={styles.brandTagline}>
             Vestindo seu bebê com amor, cuidado e propósito.
@@ -110,7 +127,6 @@ export const LoginForm: React.FC = () => {
           <p className={styles.contactPhone}>📞 (48) 99179-4486</p>
         </div>
       </div>
-
     </div>
   );
 };

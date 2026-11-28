@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from 'react';
 import api from '../../../../api';
 import { socket } from '../../../../services/socket';
 
@@ -54,15 +54,16 @@ const CartContext = createContext<CartContextData>({} as CartContextData);
 export const CartProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [itens, setItens] = useState<ItemCarrinho[]>([]);
   const [loading, setLoading] = useState(false);
+  const ultimaSincronizacaoRef = useRef<Record<string, number>>({});
 
-  // 1. GET /api/carrinho - Busca o carrinho preservando o estado de esgotado anterior
+  // 1. GET /carrinho - Busca o carrinho preservando o estado de esgotado anterior
   const carregarCarrinho = useCallback(async () => {
     try {
       setLoading(true);
-      const response = await api.get('/api/carrinho');
+      const response = await api.get('/carrinho');
 
       setItens((prevItens) => {
-        const itensDoBanco: ItemCarrinho[] = (response.data.itens || []).map((item: any) => {
+        const itensDoBanco: ItemCarrinho[] = (response.data?.itens || []).map((item: any) => {
           const itemAnterior = prevItens.find(
             (p) =>
               p.id === item.id ||
@@ -111,8 +112,10 @@ export const CartProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         });
         return itensDoBanco;
       });
-    } catch (error) {
-      console.error('Erro ao carregar carrinho:', error);
+    } catch (error: any) {
+      if (error?.response?.status !== 401) {
+        console.error('Erro ao carregar carrinho:', error);
+      }
       setItens([]);
     } finally {
       setLoading(false);
@@ -123,76 +126,86 @@ export const CartProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     carregarCarrinho();
   }, [carregarCarrinho]);
 
-  // 🔌 2. Sincronização em Tempo Real via WebSocket (Estoque e Preço/Oferta)
+  // 2. Sincronização em Tempo Real via WebSocket (Estoque e Preço/Oferta)
   useEffect(() => {
     const handleProdutoAtualizado = (produtoAtualizado: any) => {
+      if (!produtoAtualizado?.id) return;
+
       const itensParaSincronizarBackend: Array<{ id: string; quantidade: number }> = [];
 
       setItens((prevItens) =>
         prevItens.map((item) => {
-          if (item.produtoId === produtoAtualizado.id) {
-            const precoVigente =
-              produtoAtualizado.temOferta && produtoAtualizado.precoPromocional
-                ? Number(produtoAtualizado.precoPromocional)
-                : Number(produtoAtualizado.preco ?? item.precoUnitario);
+          if (String(item.produtoId) !== String(produtoAtualizado.id)) {
+            return item;
+          }
 
-            const listaVariacoes =
-              produtoAtualizado.estoques || produtoAtualizado.variacoes || [];
+          const precoVigente =
+            produtoAtualizado.temOferta && produtoAtualizado.precoPromocional
+              ? Number(produtoAtualizado.precoPromocional)
+              : Number(produtoAtualizado.preco ?? item.precoUnitario);
 
-            const estoqueEncontrado = listaVariacoes.find((est: any) => {
-              const tamanhoItem = item.tamanho?.id || item.tamanho?.nome;
-              const corItem = item.cor?.id || item.cor?.nome;
+          const listaVariacoes =
+            produtoAtualizado.estoques || produtoAtualizado.variacoes || [];
 
-              const tamanhoEst =
-                est.tamanho?.id || est.tamanhoId || est.tamanho?.nome || est.tamanho;
-              const corEst = est.cor?.id || est.corId || est.cor?.nome || est.cor;
+          const estoqueEncontrado = listaVariacoes.find((est: any) => {
+            const tamanhoItem = item.tamanho?.id || item.tamanho?.nome;
+            const corItem = item.cor?.id || item.cor?.nome;
 
-              const mesmoTamanho =
-                !tamanhoItem || !tamanhoEst || String(tamanhoEst) === String(tamanhoItem);
-              const mesmaCor = !corItem || !corEst || String(corEst) === String(corItem);
+            const tamanhoEst =
+              est.tamanho?.id || est.tamanhoId || est.tamanho?.nome || est.tamanho;
+            const corEst = est.cor?.id || est.corId || est.cor?.nome || est.cor;
 
-              return mesmoTamanho && mesmaCor;
-            });
+            const mesmoTamanho =
+              !tamanhoItem || !tamanhoEst || String(tamanhoEst) === String(tamanhoItem);
+            const mesmaCor = !corItem || !corEst || String(corEst) === String(corItem);
 
-            const saldoDisponivel = estoqueEncontrado ? Number(estoqueEncontrado.estoque) : 0;
-            const estaEsgotado = saldoDisponivel <= 0;
-            const eraEsgotado = Boolean(item.esgotado) || Number(item.quantidade) <= 0;
+            return mesmoTamanho && mesmaCor;
+          });
 
-            const qtdDesejadaSalva =
-              item.quantidade > 0
-                ? item.quantidade
-                : item.quantidadeDesejada && item.quantidadeDesejada > 0
-                ? item.quantidadeDesejada
-                : 1;
+          const saldoDisponivel = estoqueEncontrado ? Number(estoqueEncontrado.estoque) : 0;
+          const estaEsgotado = saldoDisponivel <= 0;
+          const eraEsgotado = Boolean(item.esgotado) || Number(item.quantidade) <= 0;
 
-            const novaQuantidade = estaEsgotado
-              ? 0
-              : eraEsgotado
-              ? Math.min(qtdDesejadaSalva, saldoDisponivel)
-              : Math.min(item.quantidade, saldoDisponivel);
+          const qtdDesejadaSalva =
+            item.quantidade > 0
+              ? item.quantidade
+              : item.quantidadeDesejada && item.quantidadeDesejada > 0
+              ? item.quantidadeDesejada
+              : 1;
 
-            if (!estaEsgotado && novaQuantidade > 0 && novaQuantidade !== item.quantidade && item.id) {
+          const novaQuantidade = estaEsgotado
+            ? 0
+            : eraEsgotado
+            ? Math.min(qtdDesejadaSalva, saldoDisponivel)
+            : Math.min(item.quantidade, saldoDisponivel);
+
+          if (!estaEsgotado && novaQuantidade > 0 && novaQuantidade !== item.quantidade && item.id) {
+            const agora = Date.now();
+            const chaveSync = `${item.id}:${novaQuantidade}`;
+            if ((ultimaSincronizacaoRef.current[chaveSync] || 0) + 1500 < agora) {
+              ultimaSincronizacaoRef.current[chaveSync] = agora;
               itensParaSincronizarBackend.push({ id: item.id, quantidade: novaQuantidade });
             }
-
-            return {
-              ...item,
-              quantidadeDesejada: qtdDesejadaSalva,
-              quantidade: novaQuantidade,
-              precoUnitario: precoVigente,
-              totalItem: Number((precoVigente * novaQuantidade).toFixed(2)),
-              estoqueDisponivel: saldoDisponivel,
-              esgotado: estaEsgotado,
-              selecionado: estaEsgotado ? false : eraEsgotado ? true : item.selecionado,
-            };
           }
-          return item;
+
+          return {
+            ...item,
+            quantidadeDesejada: qtdDesejadaSalva,
+            quantidade: novaQuantidade,
+            precoUnitario: precoVigente,
+            totalItem: Number((precoVigente * novaQuantidade).toFixed(2)),
+            estoqueDisponivel: saldoDisponivel,
+            esgotado: estaEsgotado,
+            selecionado: estaEsgotado ? false : eraEsgotado ? true : item.selecionado,
+          };
         })
       );
 
       itensParaSincronizarBackend.forEach(({ id, quantidade }) => {
-        api.put(`/api/carrinho/item/${id}`, { quantidade }).catch((err) => {
-          console.error('Erro ao sincronizar quantidade no carrinho:', err);
+        api.put(`/carrinho/item/${id}`, { quantidade }).catch((err) => {
+          if (err?.response?.status !== 401) {
+            console.error('Erro ao sincronizar quantidade no carrinho:', err);
+          }
         });
       });
     };
@@ -244,8 +257,10 @@ export const CartProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     await Promise.all(
       atualizacoesBackend.map(({ id, quantidade }) =>
-        api.put(`/api/carrinho/item/${id}`, { quantidade }).catch((err) => {
-          console.error('Erro ao persistir quantidade ajustada no carrinho:', err);
+        api.put(`/carrinho/item/${id}`, { quantidade }).catch((err) => {
+          if (err?.response?.status !== 401) {
+            console.error('Erro ao persistir quantidade ajustada no carrinho:', err);
+          }
         })
       )
     );
@@ -298,7 +313,7 @@ export const CartProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     quantidade?: number;
   }) => {
     try {
-      await api.post('/api/carrinho/item', params);
+      await api.post('/carrinho/item', params);
       await carregarCarrinho();
     } catch (error) {
       console.error('Erro ao adicionar item ao carrinho:', error);
@@ -310,7 +325,7 @@ export const CartProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (novaQuantidade < 1) return;
 
     try {
-      await api.put(`/api/carrinho/item/${itemId}`, { quantidade: novaQuantidade });
+      await api.put(`/carrinho/item/${itemId}`, { quantidade: novaQuantidade });
       await carregarCarrinho();
     } catch (error) {
       console.error('Erro ao atualizar quantidade:', error);
@@ -320,7 +335,7 @@ export const CartProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const removerDoCarrinho = async (itemId: string) => {
     try {
-      await api.delete(`/api/carrinho/item/${itemId}`);
+      await api.delete(`/carrinho/item/${itemId}`);
       await carregarCarrinho();
     } catch (error) {
       console.error('Erro ao remover item do carrinho:', error);
@@ -330,7 +345,7 @@ export const CartProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const limparCarrinho = async () => {
     try {
-      await api.delete('/api/carrinho/limpar');
+      await api.delete('/carrinho/limpar');
       await carregarCarrinho();
     } catch (error) {
       console.error('Erro ao limpar carrinho:', error);

@@ -23,6 +23,7 @@
   text-align: center;
   position: relative;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
+  box-sizing: border-box;
   animation: scaleUp 0.2s ease-out;
 }
 
@@ -35,6 +36,14 @@
   font-size: 1.2rem;
   cursor: pointer;
   color: #64748b;
+  padding: 4px 8px;
+  border-radius: 6px;
+  transition: color 0.2s, background-color 0.2s;
+}
+
+.closeButton:hover {
+  color: #0f172a;
+  background-color: #f8fafc;
 }
 
 .iconContainer {
@@ -45,6 +54,7 @@
 .modal h3 {
   font-size: 1.3rem;
   color: #1e293b;
+  margin-top: 0;
   margin-bottom: 0.5rem;
   font-weight: 700;
 }
@@ -52,6 +62,7 @@
 .modal p {
   font-size: 0.95rem;
   color: #64748b;
+  margin-top: 0;
   margin-bottom: 1.5rem;
   line-height: 1.4;
 }
@@ -89,19 +100,30 @@
   font-weight: 600;
   font-size: 0.9rem;
   cursor: pointer;
-  transition: background-color 0.2s;
+  transition: background-color 0.2s, border-color 0.2s;
 }
 
 .registerButton:hover {
   background-color: #f1f5f9;
+  border-color: #D7B796;
 }
 
 @keyframes fadeIn {
-  from { opacity: 0; }
-  to { opacity: 1; }
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 @keyframes scaleUp {
-  from { transform: scale(0.95); opacity: 0; }
-  to { transform: scale(1); opacity: 1; }
+  from {
+    transform: scale(0.95);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
 }
