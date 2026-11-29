@@ -141,6 +141,36 @@
   flex-wrap: wrap;
 }
 
+.headerActionsRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.btnVendaBalcao {
+  background-color: #d7b796;
+  color: #2e2318;
+  border: 1px solid #c4a17e;
+  padding: 9px 16px;
+  border-radius: 8px;
+  font-size: 0.875rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: background-color 0.2s ease, transform 0.1s ease;
+}
+
+.btnVendaBalcao:hover {
+  background-color: #caa682;
+}
+
+.btnVendaBalcao:active {
+  transform: scale(0.99);
+}
+
 .form {
   display: flex;
   flex-direction: column;

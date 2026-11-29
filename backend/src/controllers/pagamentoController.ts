@@ -665,12 +665,29 @@ export const pagamentoController = {
 
       if ((topic === 'payment' || topic === 'payment.updated' || !topic) && paymentId) {
         const mpPaymentId = String(paymentId);
-        const paymentInfo = await paymentClient.get({ id: mpPaymentId });
+        const paymentInfo: any = await paymentClient.get({ id: mpPaymentId });
+        const externalRef = paymentInfo?.external_reference
+          ? String(paymentInfo.external_reference)
+          : null;
 
-        const pedidoExistente = await prisma.pedido.findFirst({
+        let pedidoExistente = await prisma.pedido.findFirst({
           where: { mpPaymentId },
           include: { itens: true },
         });
+
+        if (!pedidoExistente && externalRef) {
+          pedidoExistente = await prisma.pedido.findUnique({
+            where: { id: externalRef },
+            include: { itens: true },
+          });
+
+          if (pedidoExistente && !pedidoExistente.mpPaymentId) {
+            await prisma.pedido.update({
+              where: { id: pedidoExistente.id },
+              data: { mpPaymentId },
+            });
+          }
+        }
 
         if (!pedidoExistente) return;
 
@@ -693,11 +710,12 @@ export const pagamentoController = {
           await prisma.$transaction(async (tx) => {
             const atualizado = await tx.pedido.updateMany({
               where: {
-                id: pedidoExistente.id,
+                id: pedidoExistente!.id,
                 status: 'PENDENTE',
               },
               data: {
                 status: 'PAGO',
+                mpPaymentId,
                 expiraEm: null,
               },
             });
@@ -706,7 +724,7 @@ export const pagamentoController = {
               foiAprovado = true;
               await tx.historicoStatusPedido.create({
                 data: {
-                  pedidoId: pedidoExistente.id,
+                  pedidoId: pedidoExistente!.id,
                   status: 'PAGO',
                   observacao: 'Pagamento aprovado via Webhook do Mercado Pago.',
                 },
@@ -739,11 +757,12 @@ export const pagamentoController = {
           await prisma.$transaction(async (tx) => {
             const atualizado = await tx.pedido.updateMany({
               where: {
-                id: pedidoExistente.id,
+                id: pedidoExistente!.id,
                 status: 'PENDENTE',
               },
               data: {
                 status: novoStatus,
+                mpPaymentId,
                 expiraEm: null,
               },
             });
@@ -753,7 +772,7 @@ export const pagamentoController = {
 
             await tx.historicoStatusPedido.create({
               data: {
-                pedidoId: pedidoExistente.id,
+                pedidoId: pedidoExistente!.id,
                 status: novoStatus,
                 observacao: `Pagamento ${
                   paymentInfo.status === 'rejected' ? 'recusado' : 'cancelado/expirado'
@@ -761,7 +780,7 @@ export const pagamentoController = {
               },
             });
 
-            for (const item of pedidoExistente.itens) {
+            for (const item of pedidoExistente!.itens) {
               if (item.produtoId) {
                 await tx.produtoEstoque.updateMany({
                   where: {

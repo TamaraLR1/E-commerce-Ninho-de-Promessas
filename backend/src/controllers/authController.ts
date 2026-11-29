@@ -115,7 +115,7 @@ export class AuthController {
       nomeFantasia,
       indicadorIE,
       inscricaoEstadual,
-      // Endereço Fiscal (obrigatório quando PJ)
+      // Endereço Fiscal (obrigatório quando PJ; opcional quando PF)
       cep,
       rua,
       numero,
@@ -123,6 +123,7 @@ export class AuthController {
       bairro,
       cidade,
       estado,
+      codigoIbge,
     } = req.body;
 
     const nomeLimpo = cleanText(nome);
@@ -141,6 +142,7 @@ export class AuthController {
     const bairroLimpo = cleanText(bairro);
     const cidadeLimpa = cleanText(cidade);
     const ieLimpa = cleanText(inscricaoEstadual);
+    const ibgeLimpo = onlyDigits(codigoIbge);
 
     if (!senha || senha.length < 8) {
       return res.status(400).json({ error: 'A senha deve ter no mínimo 8 dígitos.' });
@@ -161,6 +163,13 @@ export class AuthController {
     if (!validarTelefone(cleanTelefone)) {
       return res.status(400).json({ error: 'Informe um telefone válido com DDD (10 ou 11 dígitos).' });
     }
+
+    const temEnderecoFiscalPreenchido =
+      cleanCep.length === 8 ||
+      Boolean(ruaLimpa) ||
+      Boolean(numeroLimpo) ||
+      Boolean(bairroLimpo) ||
+      Boolean(cidadeLimpa);
 
     if (tipoPessoa === 'PJ') {
       if (
@@ -187,6 +196,19 @@ export class AuthController {
       if (indicadorIE === 'CONTRIBUINTE' && ieLimpa.length < 2) {
         return res.status(400).json({
           error: 'Informe uma Inscrição Estadual válida para contribuintes do ICMS.',
+        });
+      }
+    } else if (temEnderecoFiscalPreenchido) {
+      if (
+        cleanCep.length !== 8 ||
+        !ruaLimpa ||
+        !numeroLimpo ||
+        !bairroLimpo ||
+        !cidadeLimpa ||
+        !UFS_VALIDAS.has(ufLimpa)
+      ) {
+        return res.status(400).json({
+          error: 'Preencha o endereço fiscal completo com CEP (8 dígitos), Rua, Número, Bairro, Cidade e UF válidos.',
         });
       }
     }
@@ -227,12 +249,15 @@ export class AuthController {
           },
         });
 
-        if (tipoPessoa === 'PJ') {
+        let enderecoFiscalIdCriado: string | null = null;
+
+        if (tipoPessoa === 'PJ' || temEnderecoFiscalPreenchido) {
           const enderecoFiscal = await tx.endereco.create({
             data: {
               tipo: 'FISCAL',
               principal: true,
-              destinatario: razaoSocialLimpa,
+              destinatario:
+                tipoPessoa === 'PJ' ? razaoSocialLimpa : `${nomeLimpo} ${sobrenomeLimpo}`,
               cep: cleanCep,
               rua: ruaLimpa,
               numero: numeroLimpo,
@@ -240,10 +265,14 @@ export class AuthController {
               bairro: bairroLimpo,
               cidade: cidadeLimpa,
               estado: ufLimpa,
+              codigoIbge: ibgeLimpo.length === 7 ? ibgeLimpo : null,
               userId: newUser.id,
             },
           });
+          enderecoFiscalIdCriado = enderecoFiscal.id;
+        }
 
+        if (tipoPessoa === 'PJ') {
           await tx.empresa.create({
             data: {
               userId: newUser.id,
@@ -253,7 +282,7 @@ export class AuthController {
               indicadorIE: indicadorIE || 'NAO_CONTRIBUINTE',
               inscricaoEstadual:
                 indicadorIE === 'CONTRIBUINTE' ? ieLimpa : null,
-              enderecoFiscalId: enderecoFiscal.id,
+              enderecoFiscalId: enderecoFiscalIdCriado,
             },
           });
         }

@@ -4,7 +4,7 @@ exports.pedidoRoutes = void 0;
 const express_1 = require("express");
 const pedidoController_1 = require("../controllers/pedidoController");
 const auth_1 = require("../middlewares/auth");
-const authAdminMiddleware_1 = require("../middlewares/authAdminMiddleware"); // 1. Importe o middleware do Admin
+const authAdminMiddleware_1 = require("../middlewares/authAdminMiddleware");
 const router = (0, express_1.Router)();
 exports.pedidoRoutes = router;
 // ==========================================
@@ -12,6 +12,8 @@ exports.pedidoRoutes = router;
 // ==========================================
 // Rota do Painel Admin (Retorna TODOS os pedidos do banco)
 router.get('/pedidos', authAdminMiddleware_1.ensureAdminAuthenticated, pedidoController_1.pedidoController.listarTodosPedidos);
+// Bloco 2: Registrar compra no balcão / WhatsApp pelo painel admin
+router.post('/pedidos/balcao', authAdminMiddleware_1.ensureAdminAuthenticated, pedidoController_1.pedidoController.criarPedidoBalcao);
 // Atualização de Status (Admin)
 router.patch('/pedidos/:id/status', authAdminMiddleware_1.ensureAdminAuthenticated, pedidoController_1.pedidoController.atualizarStatus);
 // Atualização de Rastreio (Admin)
@@ -26,6 +28,6 @@ router.post('/pedidos/:id/atualizar-pagamento', auth_1.authMiddleware, pedidoCon
 // ==========================================
 // ROTAS COMPARTILHADAS / DETALHES
 // ==========================================
-// Se o admin precisa visualizar detalhes de qualquer pedido via ID, 
+// Se o admin precisa visualizar detalhes de qualquer pedido via ID,
 // use authAdminMiddleware ou crie um middleware flexível.
 router.get('/pedidos/:id', authAdminMiddleware_1.ensureAdminAuthenticated, pedidoController_1.pedidoController.buscarPorId);

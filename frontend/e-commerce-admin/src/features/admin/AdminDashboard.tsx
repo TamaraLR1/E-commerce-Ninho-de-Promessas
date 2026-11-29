@@ -1,10 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import ioClient from 'socket.io-client';
 import styles from './AdminDashboard.module.css';
 import { BarChart, Bar, LineChart, Line, PieChart, Pie, Cell, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { CupomManager } from './cupons/CupomManager';
 import { RelatorioVendas } from './components/relatorios/RelatorioVendas';
 import { ClienteFichaModal, type ClienteResumoCrm } from './components/ClienteFichaModal/ClienteFichaModal';
+import { VendaBalcaoModal } from './components/VendaBalcaoModal/VendaBalcaoModal';
 import { triggerAdminSessionExpired } from '../../App';
 
 const NCM_PADRAO = '61112000';
@@ -72,7 +73,15 @@ interface ProductMaster {
   offerPrice: number;
   sizes: string[];
   colors: any[];
-  rawSizes?: { tamanhoId: string; corId?: string; estoque?: number; ativo?: boolean; tamanho?: { nome: string; ativo?: boolean; ordem?: number }; cor?: { nome: string; ativo?: boolean } }[];
+  rawSizes?: {
+    id?: string;
+    tamanhoId: string;
+    corId?: string;
+    estoque?: number;
+    ativo?: boolean;
+    tamanho?: { id?: string; nome: string; ativo?: boolean; ordem?: number };
+    cor?: { id?: string; nome: string; hex?: string; ativo?: boolean };
+  }[];
   rawColors?: { corId: string; id?: string; cor?: { nome: string }; nome?: string }[];
   ativo?: boolean | number;
   criadoPor?: { nome: string };
@@ -313,6 +322,9 @@ export const AdminDashboard: React.FC = () => {
   const [fichaClienteId, setFichaClienteId] = useState<number | null>(null);
   const [fichaModalOpen, setFichaModalOpen] = useState(false);
 
+  // Estado Modal Venda Balcão / WhatsApp
+  const [vendaBalcaoOpen, setVendaBalcaoOpen] = useState(false);
+
   const [pedidosList, setPedidosList] = useState<Pedido[]>([]);
   const [pedidosLoading, setPedidosLoading] = useState(false);
   const [pedidoSearchQuery, setPedidoSearchQuery] = useState('');
@@ -439,6 +451,54 @@ export const AdminDashboard: React.FC = () => {
     return url;
   };
 
+  const produtosParaVendaBalcao = useMemo(() => {
+    return products
+      .filter((prod) => prod.ativo !== false && prod.ativo !== 0)
+      .map((prod) => {
+        const rawList = prod.rawSizes || [];
+        const tamanhosAdaptados = rawList
+          .filter((item) => item.ativo !== false && item.cor?.ativo !== false && item.tamanho?.ativo !== false)
+          .map((item, idx) => {
+            const corIdSeguro = item.corId || item.cor?.id || `cor-${idx}`;
+            const tamanhoIdSeguro = item.tamanhoId || item.tamanho?.id || `tam-${idx}`;
+            const idSeguro = item.id || `${prod.id}-${corIdSeguro}-${tamanhoIdSeguro}-${idx}`;
+
+            return {
+              id: idSeguro,
+              corId: corIdSeguro,
+              tamanhoId: tamanhoIdSeguro,
+              estoque: item.estoque ?? 0,
+              ativo: item.ativo !== false,
+              cor: item.cor
+                ? {
+                    id: item.cor.id || corIdSeguro,
+                    nome: item.cor.nome,
+                    hex: item.cor.hex,
+                  }
+                : undefined,
+              tamanho: item.tamanho
+                ? {
+                    id: item.tamanho.id || tamanhoIdSeguro,
+                    nome: item.tamanho.nome,
+                  }
+                : undefined,
+            };
+          });
+
+        return {
+          id: prod.id,
+          nome: prod.name,
+          preco: prod.originalPrice,
+          temOferta: prod.hasOffer,
+          precoPromocional: prod.offerPrice > 0 ? prod.offerPrice : null,
+          ativo: prod.ativo !== false && prod.ativo !== 0,
+          imagens: prod.images.map((url) => ({ url })),
+          tamanhos: tamanhosAdaptados,
+          estoques: tamanhosAdaptados,
+        };
+      });
+  }, [products]);
+
   useEffect(() => {
     const newSocket = ioClient(SOCKET_URL, {
       withCredentials: true,
@@ -550,6 +610,17 @@ export const AdminDashboard: React.FC = () => {
 
   const fecharFichaCliente = () => {
     setFichaModalOpen(false);
+  };
+
+  const handleVendaBalcaoConcluida = async () => {
+    await Promise.all([
+      carregarPedidos(),
+      carregarProdutos(),
+      carregarDashboard(),
+      carregarClientesCrm(),
+      carregarMovimentacoes(),
+      carregarLogsAtividade(),
+    ]);
   };
 
   const carregarPerfilAdmin = async () => {
@@ -2484,11 +2555,20 @@ export const AdminDashboard: React.FC = () => {
               <div className={styles.headerBetween}>
                 <div>
                   <h3>🛍️ Gerenciador de Pedidos e Vendas</h3>
-                  <p className={styles.infoText} style={{ margin: '4px 0 0 0' }}>Acompanhe as compras realizadas na e-commerce, emita NF-e em fila/lote e gerencie a expedição dos pedidos.</p>
+                  <p className={styles.infoText} style={{ margin: '4px 0 0 0' }}>Acompanhe as compras realizadas na e-commerce, registre vendas de balcão/WhatsApp, emita NF-e e gerencie a expedição.</p>
                 </div>
-                <button type="button" onClick={carregarPedidos} className={styles.btnSecondary} disabled={pedidosLoading}>
-                  {pedidosLoading ? 'Atualizando...' : '🔄 Atualizar Pedidos'}
-                </button>
+                <div className={styles.headerActionsRow}>
+                  <button
+                    type="button"
+                    onClick={() => setVendaBalcaoOpen(true)}
+                    className={styles.btnVendaBalcao}
+                  >
+                    ➕ Nova Venda no Balcão / WhatsApp
+                  </button>
+                  <button type="button" onClick={carregarPedidos} className={styles.btnSecondary} disabled={pedidosLoading}>
+                    {pedidosLoading ? 'Atualizando...' : '🔄 Atualizar Pedidos'}
+                  </button>
+                </div>
               </div>
 
               <div className={styles.orderSummaryCards} style={{ marginTop: '20px' }}>
@@ -3183,7 +3263,7 @@ export const AdminDashboard: React.FC = () => {
                               {renderBadgeStatusPedido(hist.status as Pedido['status'])}
                               {hist.observacao && (
                                 <span style={{ color: '#475569', fontStyle: 'italic', overflowWrap: 'anywhere' }}>
-- {hist.observacao}
+                                  - {hist.observacao}
                                 </span>
                               )}
                             </div>
@@ -3431,7 +3511,7 @@ export const AdminDashboard: React.FC = () => {
                 {selectedColors.length > 0 && (
                   <div className={styles.colorStockConfigCard}>
                     <label className={styles.colorStockTitle}>
-2. Configuração de Tamanhos e Imagens por Cor
+                      2. Configuração de Tamanhos e Imagens por Cor
                     </label>
                     <p className={styles.colorStockSubtitle}>
                       Insira de 1 a 6 fotos para cada cor. Arraste e solte as miniaturas para alterar a ordem (a 1ª da esquerda é a Capa).
@@ -3570,7 +3650,7 @@ export const AdminDashboard: React.FC = () => {
                                         {isChecked && (!editingProductId || !itemJaExistia) && (
                                           <div className={styles.initialStockBoxGroup}>
                                             <label className={styles.initialStockLabel} style={{ color: '#dc2626', fontWeight: 'bold' }}>
-- Estoque Inicial (Mínimo 1):
+                                              - Estoque Inicial (Mínimo 1):
                                             </label>
                                             <input
                                               type="number"
@@ -4244,84 +4324,103 @@ export const AdminDashboard: React.FC = () => {
                       <div className={styles.catalogCardInfo}>
                         <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                           <span className={styles.badgeCategory}>{prod.category}</span>
-                          {prod.gender && <span className={styles.badgeCategory} style={{ backgroundColor: '#f1f5f9', color: '#475569' }}>{prod.gender}</span>}
+                          {prod.gender && <span className={styles.badgeCategory} style={{ background: '#f3e8ff', color: '#6b21a8' }}>{prod.gender}</span>}
+                          <span className={styles.badgeCategory} style={{ background: '#e0f2fe', color: '#0369a1', fontFamily: 'monospace' }}>
+                            NCM {prod.ncm || NCM_PADRAO}
+                          </span>
                         </div>
                         <h4>{prod.name}</h4>
-
                         <div className={styles.priceDisplayArea}>
                           {temOfertaAtiva && precoPromo > 0 ? (
                             <div className={styles.priceContainer}>
-                              <div>
-                                <span className={styles.oldPrice}>De: R$ {precoOri.toFixed(2)}</span>
-                                <span className={styles.newPrice}>Por: R$ {precoPromo.toFixed(2)}</span>
-                              </div>
+                              <span className={styles.oldPrice}>De R$ {precoOri.toFixed(2)}</span>
+                              <span className={styles.newPrice}>Por R$ {precoPromo.toFixed(2)}</span>
                             </div>
                           ) : (
                             <span className={styles.normalPrice}>R$ {precoOri.toFixed(2)}</span>
                           )}
                         </div>
 
-                        {(prod.criadoPor || prod.atualizadoPor) && (
-                          <div className={styles.productCardAuditInfo}>
-                            {prod.criadoPor && <span>👤 Criado por: <strong>{prod.criadoPor.nome}</strong></span>}
-                            {prod.atualizadoPor && <span style={{ display: 'block' }}>🔄 Última alt: <strong>{prod.atualizadoPor.nome}</strong></span>}
-                          </div>
-                        )}
+                        <div className={styles.productCardAuditInfo}>
+                          {prod.criadoPor?.nome && (
+                            <div>👤 Criado por: <strong>{prod.criadoPor.nome}</strong></div>
+                          )}
+                          {prod.atualizadoPor?.nome && (
+                            <div>✏️ Editado por: <strong>{prod.atualizadoPor.nome}</strong></div>
+                          )}
+                        </div>
 
-                        <div className={styles.controlsRow} onClick={(e) => e.stopPropagation()}>
+                        <div className={styles.controlsRow} onClick={e => e.stopPropagation()}>
                           <label className={styles.toggleLabel}>
                             <input
                               type="checkbox"
-                              checked={prod.isVisible}
+                              checked={temOfertaAtiva}
                               onChange={async (e) => {
                                 const novoStatus = e.target.checked;
-                                setProducts(products.map(p => p.id === prod.id ? { ...p, isVisible: novoStatus } : p));
-
-                                try {
-                                  const response = await adminFetch(`${API_URL}/produtos/${prod.id}/visibilidade`, {
-                                    method: 'PATCH',
-                                    headers: { 'Content-Type': 'application/json' },
-                                    body: JSON.stringify({ isVisible: novoStatus })
-                                  });
-
-                                  const data = await response.json();
-                                  if (!response.ok) {
-                                    throw new Error(data.message || 'Erro ao atualizar a visibilidade.');
+                                if (!novoStatus) {
+                                  if (!window.confirm('Deseja desativar a oferta promocional deste produto e restaurar o preço original?')) return;
+                                  try {
+                                    const response = await adminFetch(`${API_URL}/produtos/${prod.id}/oferta`, {
+                                      method: 'PATCH',
+                                      headers: { 'Content-Type': 'application/json' },
+                                      body: JSON.stringify({
+                                        discountType: 'fixo',
+                                        promoValue: 0,
+                                        temOferta: false
+                                      })
+                                    });
+                                    const data = await response.json();
+                                    if (!response.ok) throw new Error(data.message || 'Erro ao desativar oferta.');
+                                    alert('Oferta desativada! Preço original restaurado.');
+                                    carregarProdutos();
+                                  } catch (err: any) {
+                                    if (err instanceof AdminSessionExpiredError) return;
+                                    alert(err.message || 'Erro ao conectar com o servidor.');
                                   }
-                                } catch (err: any) {
-                                  if (err instanceof AdminSessionExpiredError) return;
-                                  alert(err.message || 'Erro ao conectar com o servidor.');
-                                  carregarProdutos();
+                                } else {
+                                  setSearchOfferId(prod.id);
+                                  setActiveTab('oferta');
                                 }
                               }}
                             />
-                            {prod.isVisible ? '🟢 Visível' : '🔴 Oculto'}
+                            Oferta Ativa
                           </label>
 
-                          <button
-                            type="button"
-                            onClick={() => handleCopyId(prod.id)}
-                            className={styles.idCopyButton}
-                            title={`Copiar ID completo: ${prod.id}`}
-                          >
-                            {copiedId === prod.id ? '✅ ID Copiado!' : `📋 ID: ${prod.id.slice(0, 6)}...`}
+                          <label className={styles.toggleLabel}>
+                            <input
+                              type="checkbox"
+                              checked={Boolean(prod.isNovidade)}
+                              onChange={async (e) => {
+                                const novoStatusNovidade = e.target.checked;
+                                try {
+                                  const response = await adminFetch(`${API_URL}/produtos/${prod.id}/novidade`, {
+                                    method: 'PATCH',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({ isNovidade: novoStatusNovidade }),
+                                  });
+
+                                  const data = await response.json();
+                                  if (!response.ok) throw new Error(data.message || 'Erro ao atualizar status de novidade.');
+
+                                  carregarProdutos();
+                                } catch (err: any) {
+                                  if (err instanceof AdminSessionExpiredError) return;
+                                  alert(err.message || 'Erro ao conectar com o servidor.');
+                                }
+                              }}
+                            />
+                            ✨ Novidade
+                          </label>
+
+                          <button onClick={() => handleCopyId(prod.id)} className={styles.idCopyButton}>
+                            {copiedId === prod.id ? '✅ Copiado!' : `ID: ${prod.id.slice(0, 8)}... 📋`}
                           </button>
-
                           <div className={styles.cardActions}>
+                            <button onClick={() => handleStartEdit(prod)} className={styles.btnEditTable}>Editar</button>
                             <button
-                              type="button"
-                              onClick={() => handleStartEdit(prod)}
-                              className={styles.btnEditTable}
-                            >
-                              ✏️ Editar
-                            </button>
-
-                            <button
-                              type="button"
                               onClick={async () => {
-                                const estaInativo = prod.ativo === false || prod.ativo === 0;
-
-                                if (estaInativo) {
+                                if (isDesativado) {
+                                  if (!window.confirm('Tem certeza que deseja reativar este produto?')) return;
                                   try {
                                     const response = await adminFetch(`${API_URL}/produtos/${prod.id}/reativar`, {
                                       method: 'PATCH',
@@ -4339,10 +4438,10 @@ export const AdminDashboard: React.FC = () => {
                                   handleDeleteProductDirect(prod.id);
                                 }
                               }}
-                              className={prod.ativo === false || prod.ativo === 0 ? styles.btnSuccess : styles.btnDeleteTable}
-                              style={prod.ativo === false || prod.ativo === 0 ? { backgroundColor: '#10b981', color: '#fff' } : undefined}
+                              className={styles.btnDeleteTable}
+                              style={isDesativado ? { backgroundColor: '#10b981', color: '#fff', borderColor: '#059669' } : undefined}
                             >
-                              {prod.ativo === false || prod.ativo === 0 ? '♻️ Reativar' : '🗑️ Excluir'}
+                              {isDesativado ? 'Ativar' : 'Desativar'}
                             </button>
                           </div>
                         </div>
@@ -4352,558 +4451,310 @@ export const AdminDashboard: React.FC = () => {
                 })}
               </div>
             </section>
-
-            {selectedProductDetails && (
-              <div className={styles.modalOverlay} onClick={() => setSelectedProductDetails(null)}>
-                <div className={styles.modalContentBox} onClick={(e) => e.stopPropagation()}>
-
-                  <button
-                    onClick={() => setSelectedProductDetails(null)}
-                    className={styles.modalCloseButton}
-                  >
-                    ✕
-                  </button>
-
-                  <div className={styles.modalGridContainer}>
-                    <div>
-                      {(() => {
-                        const imagensDaCor = selectedProductDetails.rawImages?.filter((img: any) => {
-                          const imgCorId = img.corId || img.cor?.id;
-                          return !selectedColorForDetails || imgCorId === selectedColorForDetails;
-                        }) || [];
-
-                        const imagensOrdenadasDaCor = [...imagensDaCor].sort((a: any, b: any) => (a.ordem ?? 0) - (b.ordem ?? 0));
-                        const listaImagensParaExibir = imagensOrdenadasDaCor.length > 0 ? imagensOrdenadasDaCor.map((img: any) => resolveImageUrl(img.url)) : selectedProductDetails.images.map((u: string) => resolveImageUrl(u));
-                        const imagemAtualUrl = listaImagensParaExibir[activeImageIndex] || listaImagensParaExibir[0] || resolveImageUrl(selectedProductDetails.images[0]);
-
-                        return (
-                          <div>
-                            <img
-                              src={imagemAtualUrl}
-                              alt={selectedProductDetails.name}
-                              className={styles.modalMainImage}
-                            />
-                            {listaImagensParaExibir.length > 1 && (
-                              <div className={styles.modalThumbnailsList}>
-                                {listaImagensParaExibir.map((imgUrl: string, idx: number) => {
-                                  const isSelectedThumb = activeImageIndex === idx;
-                                  return (
-                                    <img
-                                      key={idx}
-                                      src={imgUrl}
-                                      alt=""
-                                      onClick={() => setActiveImageIndex(idx)}
-                                      className={`${styles.modalThumbItem} ${isSelectedThumb ? styles.modalThumbActive : styles.modalThumbInactive}`}
-                                    />
-                                  );
-                                })}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })()}
-                    </div>
-
-                    <div>
-                      <div style={{ display: 'flex', gap: '8px', marginBottom: '8px' }}>
-                        <span className={styles.modalCategoryBadge}>
-                          {selectedProductDetails.category}
-                        </span>
-                        {selectedProductDetails.gender && (
-                          <span className={styles.modalCategoryBadge} style={{ backgroundColor: '#f1f5f9', color: '#334155' }}>
-                            {selectedProductDetails.gender}
-                          </span>
-                        )}
-                        {selectedProductDetails.isNovidade && (
-                          <span className={styles.modalCategoryBadge} style={{ backgroundColor: '#fef08a', color: '#854d0e' }}>
-                            ✨ Novidade
-                          </span>
-                        )}
-                      </div>
-                      <h2 className={styles.modalProductTitle}>{selectedProductDetails.name}</h2>
-
-                      <div className={styles.modalPriceBlock}>
-                        {(() => {
-                          const pOri = Number(selectedProductDetails.originalPrice || 0);
-                          const pPro = Number(selectedProductDetails.offerPrice || 0);
-                          const isOfferModal = Boolean(selectedProductDetails.hasOffer || (selectedProductDetails as any).temOferta || (pPro > 0 && pPro < pOri));
-
-                          return isOfferModal && pPro > 0 ? (
-                            <div className={styles.modalOfferFlex}>
-                              <span className={styles.modalOldPrice}>R$ {pOri.toFixed(2)}</span>
-                              <span className={styles.modalNewPrice}>R$ {pPro.toFixed(2)}</span>
-                            </div>
-                          ) : (
-                            <span className={styles.modalNormalPrice}>R$ {pOri.toFixed(2)}</span>
-                          );
-                        })()}
-                      </div>
-
-                      <div
-                        className={styles.modalDescriptionText}
-                        dangerouslySetInnerHTML={{
-                          __html: (selectedProductDetails?.description || 'Nenhuma descrição informada.')
-                            .split('\n')
-                            .map(line => {
-                              const trimmed = line.trim();
-                              if (trimmed.startsWith('*')) {
-                                return `<li style="margin-top: 4px; margin-bottom: 4px;">${trimmed.substring(1).trim()}</li>`;
-                              }
-                              if (trimmed === '') {
-                                return '<div style="height: 8px;"></div>';
-                              }
-                              return `<div>${trimmed}</div>`;
-                            })
-                            .join('')
-                        }}
-                      />
-
-                      <div className={styles.modalSectionGroup}>
-                        <label className={styles.modalSectionLabel}>
-                          🎨 Escolha a Cor / Estampa:
-                        </label>
-                        <div className={styles.modalColorsList}>
-                          {selectedProductDetails.colors && selectedProductDetails.colors.length > 0 ? (
-                            selectedProductDetails.colors.map((c: any) => {
-                              const cId = c.id || c.corId;
-                              const isSelected = selectedColorForDetails === cId;
-
-                              const corGlobal = coresList.find(corItem => corItem.id === cId);
-                              const isCorInativa = corGlobal?.ativo === false || c.ativo === false;
-
-                              return (
-                                <button
-                                  key={cId}
-                                  type="button"
-                                  onClick={() => {
-                                    setSelectedColorForDetails(cId);
-                                    setActiveImageIndex(0);
-                                  }}
-                                  className={`${styles.modalColorButton} ${isSelected ? styles.modalColorButtonSelected : styles.modalColorButtonUnselected} ${isCorInativa ? styles.corInativada : ''}`}
-                                  title={isCorInativa ? 'Cor Desativada' : c.nome}
-                                >
-                                  {c.hex && (
-                                    <span
-                                      className={styles.modalColorDot}
-                                      style={{ backgroundColor: c.hex }}
-                                    ></span>
-                                  )}
-                                  {c.nome} {isCorInativa && '(Desativada)'}
-                                </button>
-                              );
-                            })
-                          ) : (
-                            <span className={styles.emptyNotice}>Cor única padrão</span>
-                          )}
-                        </div>
-                      </div>
-                      <div>
-                        <label className={styles.modalSectionLabel}>
-                          📏 Tamanhos Disponíveis para a Cor Selecionada:
-                        </label>
-                        <div className={styles.modalSizesGrid}>
-                          {(() => {
-                            if (!selectedProductDetails.rawSizes || selectedProductDetails.rawSizes.length === 0) {
-                              return <span className={styles.emptyNotice}>Tamanho único</span>;
-                            }
-
-                            const tamanhosDaCor = selectedProductDetails.rawSizes.filter((item: any) => {
-                              const itemCorId = item.corId || item.cor?.id;
-                              return !selectedColorForDetails || itemCorId === selectedColorForDetails;
-                            }).sort((a: any, b: any) => {
-                              const tamA = tamanhosList.find(t => t.id === a.tamanhoId);
-                              const tamB = tamanhosList.find(t => t.id === b.tamanhoId);
-                              return (tamA?.ordem ?? 0) - (tamB?.ordem ?? 0);
-                            });
-
-                            if (tamanhosDaCor.length === 0) {
-                              return <span className={styles.emptyNotice}>Nenhum tamanho cadastrado para esta cor.</span>;
-                            }
-
-                            return tamanhosDaCor.map((item: any, idx: number) => {
-                              const nomeTamanho = item.tamanho?.nome || item.tamanhoId || `Tam ${idx+1}`;
-
-                              const tamanhoGlobal = tamanhosList.find(t => t.id === item.tamanhoId);
-                              const isTamanhoInativo = tamanhoGlobal?.ativo === false || item.ativo === false;
-
-                              const estoqueDisp = getAvailableStockByColorAndSize(
-                                selectedProductDetails.id,
-                                item.cor?.nome || 'Padrão',
-                                nomeTamanho,
-                                item.estoque ?? 0
-                              );
-
-                              return (
-                                <div
-                                  key={idx}
-                                  className={`${styles.modalSizeItemBox} ${isTamanhoInativo ? styles.corInativada + ' ' + styles.sizeBoxSoldOut : (estoqueDisp > 0 ? styles.sizeBoxAvailable : styles.sizeBoxSoldOut)}`}
-                                >
-                                  <div className={styles.modalSizeName}>
-                                    {nomeTamanho}
-                                    {isTamanhoInativo && <div className={styles.badgeInativoTamanho}>DESATIVADO</div>}
-                                  </div>
-                                  <div className={`${styles.modalSizeStockQty} ${isTamanhoInativo ? styles.textRed : (estoqueDisp > 0 ? styles.textGreen : styles.textRed)}`}>
-                                    {isTamanhoInativo ? 'Inativo' : (estoqueDisp > 0 ? `${estoqueDisp} un` : 'Esgotado')}
-                                  </div>
-                                </div>
-                              );
-                            });
-                          })()}
-                        </div>
-                      </div>
-
-                    </div>
-                  </div>
-
-                </div>
-              </div>
-            )}
           </div>
         )}
 
         {activeTab === 'estoque' && (
           <div className={styles.singleContainer}>
             <section className={styles.card}>
-              <h3>Controle de Estoque</h3>
-              <p className={styles.infoText}>Utilize os filtros rápidos abaixo para focar imediatamente nos itens que exigem atenção ou pesquise por nome/ID.</p>
+              <h3>Gestão de Estoque Granular</h3>
+
+              <div className={styles.stockFilterButtonsRow}>
+                <button
+                  type="button"
+                  onClick={() => setStockFilter('todos')}
+                  className={`${styles.stockFilterBtn} ${stockFilter === 'todos' ? styles.stockFilterBtnActive : ''}`}
+                >
+                  📋 Todos ({products.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStockFilter('esgotado')}
+                  className={`${styles.stockFilterBtn} ${stockFilter === 'esgotado' ? styles.stockFilterBtnActive : ''}`}
+                >
+                  🔴 Esgotado (0)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStockFilter('baixo')}
+                  className={`${styles.stockFilterBtn} ${stockFilter === 'baixo' ? styles.stockFilterBtnActive : ''}`}
+                >
+                  🟡 Estoque Baixo (≤ 3)
+                </button>
+              </div>
 
               <div className={styles.searchSection}>
                 <input
                   type="text"
                   className={styles.searchInput}
-                  placeholder="🔍 Digite o nome ou ID do produto..."
+                  placeholder="🔍 Pesquisar produto por nome ou ID..."
                   value={stockSearchQuery}
                   onChange={e => setStockSearchQuery(e.target.value)}
                 />
               </div>
 
-              <div className={styles.stockFilterButtonsRow}>
-                <button
-                  type="button"
-                  className={`${styles.stockFilterBtn} ${stockFilter === 'todos' ? styles.stockFilterBtnActive : ''}`}
-                  onClick={() => setStockFilter('todos')}
-                >
-                  📋 Todos os Produtos
-                </button>
-                <button
-                  type="button"
-                  className={`${styles.stockFilterBtn} ${stockFilter === 'baixo' ? styles.stockFilterBtnActive : ''}`}
-                  onClick={() => setStockFilter('baixo')}
-                >
-                  ⚠️ Estoque Baixo (≤ 3)
-                </button>
-                <button
-                  type="button"
-                  className={`${styles.stockFilterBtn} ${stockFilter === 'esgotado' ? styles.stockFilterBtnActive : ''}`}
-                  onClick={() => setStockFilter('esgotado')}
-                >
-                  🔴 Esgotados (0)
-                </button>
-              </div>
+              {filteredStockProducts.map(prod => {
+                const rawList = prod.rawSizes || [];
+                const corGroupsMap = new Map<string, any[]>();
 
-              {filteredStockProducts.length === 0 ? (
-                <p className={styles.emptyNotice}>Nenhum produto encontrado com os critérios selecionados.</p>
-              ) : (
-                <div className={styles.stockVariationMatrix}>
-                  {filteredStockProducts.map(prod => {
-                    const rawList = prod.rawSizes || [];
+                const categoriaEncontrada = categoriasList.find(c => c.nome === prod.category);
+                const categoriaInativa = categoriaEncontrada?.ativo === false;
+                const temEstoqueAtivoLocal = rawList.length > 0 ? rawList.some((item: any) => item.ativo !== false) : true;
+                const isProdutoDesativado = categoriaInativa || prod.ativo === 0 || prod.ativo === false || (prod as any).ativoGeral === false || !temEstoqueAtivoLocal;
 
-                    const temAlgumEstoqueAtivo = rawList.length > 0 ? rawList.some((item: any) => item.ativo !== false) : true;
-                    const categoriaEncontrada = categoriasList.find(c => c.nome === prod.category);
-                    const isCardInativo = prod.ativo === 0 || prod.ativo === false || (prod as any).ativoGeral === false || !temAlgumEstoqueAtivo || categoriaEncontrada?.ativo === false;
-
-                    const colorMap = new Map<string, { colorName: string; colorHex: string; isColorActive?: boolean; sizes: { size: string; stock: number; isSizeActive?: boolean }[] }>();
-
-                    if (rawList.length > 0) {
-                      rawList.forEach((item: any) => {
-                        const cName = item.cor?.nome || 'Padrão';
-                        const cHex = item.cor?.hex || '#000000';
-                        const cAtivo = item.cor?.ativo !== false;
-                        const sName = item.tamanho?.nome || item.tamanhoId || 'Único';
-                        const sAtivo = item.tamanho?.ativo !== false && item.ativo !== false;
-                        const baseEstoque = item.estoque ?? 0;
-
-                        if (!colorMap.has(cName)) {
-                          colorMap.set(cName, { colorName: cName, colorHex: cHex, isColorActive: cAtivo, sizes: [] });
-                        }
-
-                        const existingSizes = colorMap.get(cName)?.sizes;
-                        const alreadyExists = existingSizes?.some(s => s.size === sName);
-
-                        if (!alreadyExists) {
-                          const currentStockVal = getAvailableStockByColorAndSize(prod.id, cName, sName, baseEstoque);
-                          existingSizes?.push({ size: sName, stock: currentStockVal, isSizeActive: sAtivo });
-                        }
-                      });
-                    } else {
-                      colorMap.set('Padrão', {
-                        colorName: 'Padrão',
-                        colorHex: '#000000',
-                        isColorActive: true,
-                        sizes: prod.sizes.map(sz => ({ size: sz, stock: getAvailableStockByColorAndSize(prod.id, 'Padrão', sz, 0), isSizeActive: true }))
-                      });
+                if (rawList.length > 0) {
+                  rawList.forEach(item => {
+                    const cId = item.corId || 'padrao';
+                    if (!corGroupsMap.has(cId)) {
+                      corGroupsMap.set(cId, []);
                     }
+                    corGroupsMap.get(cId)!.push(item);
+                  });
+                }
 
-                    const colorStockData = Array.from(colorMap.values()).map(colorItem => {
-                      colorItem.sizes.sort((s1, s2) => {
-                        const tamObj1 = tamanhosList.find(t => t.nome === s1.size);
-                        const tamObj2 = tamanhosList.find(t => t.nome === s2.size);
-                        return (tamObj1?.ordem ?? 0) - (tamObj2?.ordem ?? 0);
-                      });
+                return (
+                  <div
+                    key={prod.id}
+                    className={isProdutoDesativado ? styles.stockProductBlockCardInativo : styles.stockProductBlockCard}
+                  >
+                    {isProdutoDesativado && (
+                      <span className={styles.badgeDisabledProduct}>
+                        DESATIVADO
+                      </span>
+                    )}
 
-                      const filteredSizes = colorItem.sizes.filter(sizeItem => {
-                        if (stockFilter === 'esgotado') return sizeItem.stock === 0;
-                        if (stockFilter === 'baixo') return sizeItem.stock > 0 && sizeItem.stock <= 3;
-                        return true;
-                      });
-                      return { ...colorItem, sizes: filteredSizes };
-                    }).filter(colorItem => colorItem.sizes.length > 0);
+                    <div className={styles.stockProductHeaderInfo}>
+                      <img src={resolveImageUrl(prod.images[0])} alt="" className={styles.stockProductThumb} />
+                      <div>
+                        <h4 className={styles.stockProductTitleHeading}>{prod.name}</h4>
+                        <span className={styles.stockProductSubtitleSpan}>{prod.category} — ID: {prod.id.slice(0, 8)}</span>
+                      </div>
+                    </div>
 
-                    if (colorStockData.length === 0) return null;
+                    {rawList.length > 0 ? (
+                      <div className={styles.stockVariationMatrix}>
+                        {Array.from(corGroupsMap.entries()).map(([corId, items]) => {
+                          const corObj = coresList.find(c => c.id === corId);
+                          const colorName = items[0]?.cor?.nome || corObj?.nome || 'Padrão';
+                          const colorHex = corObj?.hex || '#cccccc';
 
-                    return (
-                      <div
-                        key={prod.id}
-                        className={isCardInativo ? styles.stockProductBlockCardInativo : styles.stockProductBlockCard}
-                      >
-                        {isCardInativo && (
-                          <span className={styles.badgeDisabledProduct}>
-                            DESATIVADO
-                          </span>
-                        )}
+                          const corIsDesativada = corObj?.ativo === false || items[0]?.cor?.ativo === false || items.every((item: any) => item.ativo === false);
 
-                        <div className={styles.stockProductHeaderInfo}>
-                          <img src={resolveImageUrl(prod.images[0])} alt="" className={styles.stockProductThumb} />
-                          <div>
-                            <h4 className={styles.stockProductTitleHeading}>{prod.name}</h4>
-                            <span className={styles.stockProductSubtitleSpan}>ID: {prod.id} | Categoria: {prod.category}</span>
-                          </div>
-                        </div>
-
-                        <div className={styles.stockVariationMatrix}>
-                          {colorStockData.map(colorItem => {
-                            const isCorInativaGlobal = colorItem.isColorActive === false;
-
-                            return (
-                              <div
-                                key={colorItem.colorName}
-                                className={`${styles.stockColorGroupCard} ${isCorInativaGlobal ? styles.corInativada : ''}`}
-                              >
-
-                                <div className={styles.stockColorHeaderRow}>
-                                  <span
-                                    className={styles.stockColorDotBox}
-                                    style={{ backgroundColor: colorItem.colorHex }}
-                                  />
-                                  <span className={styles.stockColorNameHeading}>
-                                    Cor: {colorItem.colorName} {isCorInativaGlobal && '(Inativa)'}
+                          return (
+                            <div
+                              key={corId}
+                              className={styles.stockColorGroupCard}
+                              style={corIsDesativada ? { opacity: 0.65, backgroundColor: '#f1f5f9', borderColor: '#cbd5e1' } : undefined}
+                            >
+                              <div className={styles.stockColorHeaderRow}>
+                                <span
+                                  className={`${styles.stockColorDotBox} ${corIsDesativada ? styles.corInativada : ''}`}
+                                  style={{ backgroundColor: colorHex }}
+                                />
+                                <span
+                                  className={styles.stockColorNameHeading}
+                                  style={corIsDesativada ? { textDecoration: 'line-through', color: '#94a3b8' } : undefined}
+                                >
+                                  Cor: {colorName}
+                                </span>
+                                {corIsDesativada && (
+                                  <span style={{ fontSize: '0.7rem', background: '#fee2e2', color: '#991b1b', padding: '2px 6px', borderRadius: '4px', fontWeight: 'bold', marginLeft: '6px' }}>
+                                    Cor Desativada
                                   </span>
-                                </div>
+                                )}
+                              </div>
 
-                                <div className={styles.stockSizesGridUX}>
-                                  {colorItem.sizes.map(sizeItem => {
-                                    const mapKey = `${prod.id}-${colorItem.colorName}-${sizeItem.size}`;
-                                    const currentInputValue = stockInputValues[mapKey] || '';
-                                    const currentTypeKey = `${mapKey}-type`;
-                                    const currentMotivoIdKey = `${mapKey}-motivoId`;
+                              <div className={styles.stockSizesGridUX}>
+                                {items
+                                  .sort((a: any, b: any) => {
+                                    const ordA = a.tamanho?.ordem ?? tamanhosList.find(t => t.id === a.tamanhoId)?.ordem ?? 0;
+                                    const ordB = b.tamanho?.ordem ?? tamanhosList.find(t => t.id === b.tamanhoId)?.ordem ?? 0;
+                                    return ordA - ordB;
+                                  })
+                                  .map((item, idx) => {
+                                    const sizeName = item.tamanho?.nome || item.tamanhoId || 'Único';
+                                    const baseEstoque = item.estoque ?? 0;
+                                    const currentStockVal = getAvailableStockByColorAndSize(prod.id, colorName, sizeName, baseEstoque);
 
-                                    const stockType = stockInputValues[currentTypeKey] || 'ENTRADA';
-                                    const stockMotivoId = stockInputValues[currentMotivoIdKey] || '';
+                                    const itemIsDesativado = corIsDesativada || item.ativo === false || item.tamanho?.ativo === false;
 
-                                    const isTamInativoGlobal = sizeItem.isSizeActive === false;
-                                    const stockStatusClass = sizeItem.stock === 0 ? styles.redStock : sizeItem.stock <= 3 ? styles.yellowStock : styles.greenStock;
+                                    const inputKey = `${prod.id}-${corId}-${item.tamanhoId || sizeName}`;
+                                    const tipoKey = `tipo-${inputKey}`;
+                                    const motivoKey = `motivo-${inputKey}`;
 
-                                    const motivosFiltrados = motivosEstoqueList.filter(m => m.tipo === stockType && m.ativo !== false);
-                                    const isLoadingThis = loadingMovimentacao[mapKey] || false;
+                                    const selectedType = (stockInputValues[tipoKey] as 'ENTRADA' | 'SAIDA') || 'ENTRADA';
+                                    const selectedMotivo = stockInputValues[motivoKey] || '';
+                                    const inputValue = stockInputValues[inputKey] || '1';
+                                    const isLoading = loadingMovimentacao[inputKey] || false;
+
+                                    let badgeClass = styles.greenStock;
+                                    if (currentStockVal === 0) {
+                                      badgeClass = styles.redStock;
+                                    } else if (currentStockVal <= 3) {
+                                      badgeClass = styles.yellowStock;
+                                    }
 
                                     return (
                                       <div
-                                        key={sizeItem.size}
-                                        className={`${styles.sizeConfigBox} ${isTamInativoGlobal ? styles.corInativada : ''} ${styles.stockSizeCardBoxWhite}`}
+                                        key={idx}
+                                        className={`${styles.stockSizeCardItem} ${styles.stockSizeCardBoxWhite}`}
+                                        style={itemIsDesativado ? { opacity: 0.65, backgroundColor: '#f1f5f9', borderColor: '#cbd5e1' } : undefined}
                                       >
-
                                         <div className={styles.stockSizeCardHeader}>
-                                          <span className={styles.stockSizeBadgeLabel}>
-                                            Tam: {sizeItem.size} {isTamInativoGlobal && '🚫'}
+                                          <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                            <span
+                                              className={styles.stockSizeBadgeLabel}
+                                              style={itemIsDesativado ? { textDecoration: 'line-through', color: '#94a3b8' } : undefined}
+                                            >
+                                              {sizeName}
+                                            </span>
+                                            {itemIsDesativado && !corIsDesativada && (
+                                              <span className={styles.badgeInativoTamanho}>Desativado</span>
+                                            )}
+                                          </div>
+                                          <span className={`${styles.stockCurrentQuantityText} ${badgeClass}`}>
+                                            {currentStockVal} un
                                           </span>
-                                          <span className={`${styles.stockCounter} ${stockStatusClass}`}>
-                                            Atual: {sizeItem.stock} un
-                                          </span>
                                         </div>
 
-                                        <div className={styles.stockRadioRow}>
-                                          <label className={styles.stockRadioLabelGreen}>
-                                            <input
-                                              type="radio"
-                                              name={currentTypeKey}
-                                              value="ENTRADA"
-                                              checked={stockType === 'ENTRADA'}
-                                              onChange={() => {
-                                                setStockInputValues(prev => ({
-                                                  ...prev,
-                                                  [currentTypeKey]: 'ENTRADA',
-                                                  [currentMotivoIdKey]: ''
-                                                }));
-                                              }}
-                                            />
-                                            Entrada
-                                          </label>
-                                          <label className={styles.stockRadioLabelRed}>
-                                            <input
-                                              type="radio"
-                                              name={currentTypeKey}
-                                              value="SAIDA"
-                                              checked={stockType === 'SAIDA'}
-                                              onChange={() => {
-                                                setStockInputValues(prev => ({
-                                                  ...prev,
-                                                  [currentTypeKey]: 'SAIDA',
-                                                  [currentMotivoIdKey]: ''
-                                                }));
-                                              }}
-                                            />
-                                            Saída
-                                          </label>
-                                        </div>
+                                        {itemIsDesativado ? (
+                                          <div style={{ marginTop: '8px', fontSize: '0.75rem', color: '#dc2626', fontStyle: 'italic', textAlign: 'center', padding: '6px', background: '#fef2f2', borderRadius: '4px' }}>
+                                            {corIsDesativada ? '⚠️ Cor desativada no sistema' : '⚠️ Tamanho desativado no sistema'}
+                                          </div>
+                                        ) : (
+                                          <>
+                                            <div className={styles.stockRadioRow}>
+                                              <label className={styles.stockRadioLabelGreen}>
+                                                <input
+                                                  type="radio"
+                                                  name={tipoKey}
+                                                  checked={selectedType === 'ENTRADA'}
+                                                  onChange={() => setStockInputValues(prev => ({ ...prev, [tipoKey]: 'ENTRADA', [motivoKey]: '' }))}
+                                                /> Entrada
+                                              </label>
+                                              <label className={styles.stockRadioLabelRed}>
+                                                <input
+                                                  type="radio"
+                                                  name={tipoKey}
+                                                  checked={selectedType === 'SAIDA'}
+                                                  onChange={() => setStockInputValues(prev => ({ ...prev, [tipoKey]: 'SAIDA', [motivoKey]: '' }))}
+                                                /> Saída
+                                              </label>
+                                            </div>
 
-                                        <div className={styles.quantityControlGroup}>
-                                          <button
-                                            type="button"
-                                            className={styles.qtyButton}
-                                            onClick={() => {
-                                              const atual = parseInt(currentInputValue || '0', 10);
-                                              const novoValor = Math.max(0, atual - 1);
-                                              setStockInputValues(prev => ({ ...prev, [mapKey]: novoValor === 0 ? '' : novoValor.toString() }));
-                                            }}
-                                          >
-                                            -
-                                          </button>
+                                            <select
+                                              value={selectedMotivo}
+                                              onChange={e => setStockInputValues(prev => ({ ...prev, [motivoKey]: e.target.value }))}
+                                              className={styles.stockSelectMotivo}
+                                            >
+                                              <option value="">Selecione o motivo...</option>
+                                              {motivosEstoqueList
+                                                .filter(m => m.tipo === selectedType && m.ativo !== false)
+                                                .map(m => (
+                                                  <option key={m.id} value={m.id}>{m.nome}</option>
+                                                ))}
+                                            </select>
 
-                                          <input
-                                            type="text"
-                                            inputMode="numeric"
-                                            pattern="[0-9]*"
-                                            placeholder="Qtd"
-                                            className={styles.stockQuickInputNumber}
-                                            value={currentInputValue}
-                                            onChange={(e) => {
-                                              const valorLimpo = e.target.value.replace(/\D/g, '');
-                                              setStockInputValues(prev => ({ ...prev, [mapKey]: valorLimpo }));
-                                            }}
-                                          />
+                                            <div className={styles.stockInlineActionToolbar}>
+                                              <div className={styles.quantityControlGroup}>
+                                                <input
+                                                  type="number"
+                                                  min="1"
+                                                  value={inputValue}
+                                                  onChange={e => setStockInputValues(prev => ({ ...prev, [inputKey]: e.target.value }))}
+                                                  className={styles.stockQuickInputNumber}
+                                                />
+                                                <button
+                                                  type="button"
+                                                  disabled={isLoading}
+                                                  onClick={async () => {
+                                                    const qtd = parseInt(inputValue, 10);
+                                                    if (isNaN(qtd) || qtd <= 0) {
+                                                      alert('Informe uma quantidade válida.');
+                                                      return;
+                                                    }
+                                                    if (!selectedMotivo) {
+                                                      alert('Por favor, selecione o motivo da movimentação.');
+                                                      return;
+                                                    }
 
-                                          <button
-                                            type="button"
-                                            className={styles.qtyButton}
-                                            onClick={() => {
-                                              const atual = parseInt(currentInputValue || '0', 10);
-                                              const novoValor = atual + 1;
-                                              setStockInputValues(prev => ({ ...prev, [mapKey]: novoValor.toString() }));
-                                            }}
-                                          >
-                                            +
-                                          </button>
-                                        </div>
+                                                    setLoadingMovimentacao(prev => ({ ...prev, [inputKey]: true }));
+                                                    try {
+                                                      const response = await adminFetch(`${API_URL}/movimentacoes`, {
+                                                        method: 'POST',
+                                                        headers: { 'Content-Type': 'application/json' },
+                                                        body: JSON.stringify({
+                                                          produtoId: prod.id,
+                                                          corId: corId !== 'padrao' ? corId : undefined,
+                                                          corNome: colorName,
+                                                          tamanhoId: item.tamanhoId,
+                                                          tamanho: sizeName,
+                                                          tipo: selectedType,
+                                                          quantidade: qtd,
+                                                          motivoId: selectedMotivo
+                                                        }),
+                                                      });
 
-                                        <select
-                                          value={stockMotivoId}
-                                          onChange={(e) => setStockInputValues(prev => ({ ...prev, [currentMotivoIdKey]: e.target.value }))}
-                                          className={styles.stockSelectMotivo}
-                                          required
-                                        >
-                                          <option value="">Selecione o motivo...</option>
-                                          {motivosFiltrados.map(motivo => (
-                                            <option key={motivo.id} value={motivo.id}>
-                                              {motivo.nome}
-                                            </option>
-                                          ))}
-                                        </select>
+                                                      const data = await response.json();
+                                                      if (!response.ok) throw new Error(data.message || 'Erro ao registrar movimentação.');
 
-                                        <button
-                                          type="button"
-                                          disabled={isLoadingThis}
-                                          style={{
-                                            background: stockType === 'ENTRADA' ? '#10b981' : '#ef4444',
-                                            color: '#fff',
-                                            border: 'none',
-                                            padding: '6px',
-                                            borderRadius: '4px',
-                                            fontWeight: 'bold',
-                                            cursor: isLoadingThis ? 'not-allowed' : 'pointer',
-                                            fontSize: '0.8rem',
-                                            opacity: isLoadingThis ? 0.7 : 1
-                                          }}
-                                          onClick={async () => {
-                                            const qtyInput = parseInt(currentInputValue, 10);
-                                            if (isNaN(qtyInput) || qtyInput <= 0) {
-                                              alert('Insira uma quantidade válida.');
-                                              return;
-                                            }
-                                            if (!stockMotivoId) {
-                                              alert('Selecione um motivo para a movimentação.');
-                                              return;
-                                            }
-                                            if (stockType === 'SAIDA' && sizeItem.stock < qtyInput) {
-                                              alert('Estoque insuficiente para esta saída!');
-                                              return;
-                                            }
-
-                                            try {
-                                              setLoadingMovimentacao(prev => ({ ...prev, [mapKey]: true }));
-
-                                              const response = await adminFetch(`${API_URL}/movimentacoes`, {
-                                                method: 'POST',
-                                                headers: { 'Content-Type': 'application/json' },
-                                                body: JSON.stringify({
-                                                  produtoId: prod.id,
-                                                  corNome: colorItem.colorName,
-                                                  tamanho: sizeItem.size,
-                                                  tipo: stockType,
-                                                  quantidade: qtyInput,
-                                                  motivoId: stockMotivoId
-                                                })
-                                              });
-
-                                              const data = await response.json();
-                                              if (!response.ok) throw new Error(data.message || 'Erro ao registrar movimentação.');
-
-                                              await Promise.all([
-                                                carregarMovimentacoes(),
-                                                carregarProdutos(),
-                                                carregarDashboard(),
-                                                carregarLogsAtividade()
-                                              ]);
-
-                                              setStockInputValues(prev => ({
-                                                ...prev,
-                                                [mapKey]: '',
-                                                [currentMotivoIdKey]: ''
-                                              }));
-                                            } catch (err: any) {
-                                              if (err instanceof AdminSessionExpiredError) return;
-                                              alert(err.message || 'Erro ao conectar com o servidor.');
-                                            } finally {
-                                              setLoadingMovimentacao(prev => ({ ...prev, [mapKey]: false }));
-                                            }
-                                          }}
-                                        >
-                                          {isLoadingThis ? 'Salvando...' : `Registrar ${stockType === 'ENTRADA' ? 'Entrada' : 'Saída'}`}
-                                        </button>
-
+                                                      setStockInputValues(prev => ({
+                                                        ...prev,
+                                                        [inputKey]: '1',
+                                                        [motivoKey]: ''
+                                                      }));
+                                                      await carregarProdutos();
+                                                      await carregarMovimentacoes();
+                                                      alert('Movimentação registrada com sucesso!');
+                                                    } catch (err: any) {
+                                                      if (err instanceof AdminSessionExpiredError) return;
+                                                      alert(err.message || 'Erro ao conectar com o servidor.');
+                                                    } finally {
+                                                      setLoadingMovimentacao(prev => ({ ...prev, [inputKey]: false }));
+                                                    }
+                                                  }}
+                                                  className={styles.qtyButton}
+                                                  style={{ width: 'auto', padding: '0 10px', fontSize: '0.8rem', backgroundColor: selectedType === 'ENTRADA' ? '#10b981' : '#ef4444' }}
+                                                >
+                                                  {isLoading ? '...' : 'Confirmar'}
+                                                </button>
+                                              </div>
+                                            </div>
+                                          </>
+                                        )}
                                       </div>
                                     );
                                   })}
-                                </div>
-
                               </div>
-                            );
-                          })}
-                        </div>
+                            </div>
+                          );
+                        })}
                       </div>
-                    );
-                  })}
-                </div>
-              )}
+                    ) : (
+                      <div className={styles.stockSizesGridUX}>
+                        {prod.sizes.map(sz => {
+                          const currentStockVal = getAvailableStockByColorAndSize(prod.id, 'Padrão', sz, 0);
+                          let badgeClass = styles.greenStock;
+                          if (currentStockVal === 0) {
+                            badgeClass = styles.redStock;
+                          } else if (currentStockVal <= 3) {
+                            badgeClass = styles.yellowStock;
+                          }
+
+                          return (
+                            <div key={sz} className={styles.stockSizeCardItem}>
+                              <div className={styles.stockSizeCardHeader}>
+                                <span className={styles.stockSizeBadgeLabel}>{sz}</span>
+                                <span className={`${styles.stockCurrentQuantityText} ${badgeClass}`}>{currentStockVal} un</span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </section>
           </div>
         )}
@@ -4911,86 +4762,239 @@ export const AdminDashboard: React.FC = () => {
         {activeTab === 'historico-estoque' && (
           <div className={styles.singleContainer}>
             <section className={styles.card}>
-              <div className={styles.headerBetween}>
-                <div>
-                  <h3>📜 Histórico de Movimentações de Estoque</h3>
-                  <p className={styles.infoText} style={{ margin: '4px 0 0 0' }}>Registro completo de todas as entradas e saídas realizadas no sistema.</p>
-                </div>
-                <button type="button" onClick={carregarMovimentacoes} className={styles.btnSecondary}>
-                  🔄 Atualizar
-                </button>
-              </div>
+              <h3>Histórico de Movimentações</h3>
 
-              <div className={styles.searchSection} style={{ marginTop: '20px' }}>
+              <div className={styles.searchSection}>
                 <input
                   type="text"
                   className={styles.searchInput}
-                  placeholder="🔍 Pesquisar pelo nome ou ID do produto..."
+                  placeholder="🔍 Pesquisar histórico por nome ou ID do produto..."
                   value={historySearchQuery}
                   onChange={e => setHistorySearchQuery(e.target.value)}
                 />
               </div>
 
-              {filteredMovements.length === 0 ? (
-                <p className={styles.emptyNotice}>Nenhuma movimentação encontrada com os critérios informados.</p>
-              ) : (
-                <div className={styles.dashboardTableWrapper}>
-                  <table className={styles.dashboardTableElement}>
-                    <thead>
-                      <tr className={styles.dashboardTableHeaderRow}>
-                        <th className={styles.dashboardTableCell}>Data</th>
-                        <th className={styles.dashboardTableCell}>Produto</th>
-                        <th className={styles.dashboardTableCell}>Cor / Tam</th>
-                        <th className={styles.dashboardTableCell}>Tipo</th>
-                        <th className={styles.dashboardTableCell}>Qtd</th>
-                        <th className={styles.dashboardTableCell}>Motivo</th>
-                        <th className={styles.dashboardTableCell}>Responsável</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredMovements.map((mov) => {
-                        const produtoEncontrado = products.find(p => p.id === mov.productId);
-                        return (
-                          <tr key={mov.id} style={{ borderBottom: '1px solid #e2e8f0' }}>
-                            <td className={styles.dashboardTableDateCell}>
-                              {mov.date}
-                            </td>
-                            <td className={styles.dashboardTableProductCell}>
-                              {produtoEncontrado ? produtoEncontrado.name : `ID: ${mov.productId.slice(0, 8)}...`}
-                            </td>
-                            <td className={styles.dashboardTableVariationCell}>
-                              {mov.colorName} / {mov.size}
-                            </td>
-                            <td className={styles.dashboardTableCell}>
-                              <span className={mov.type === 'ENTRADA' ? styles.motivoTipoBadgeEntrada : styles.motivoTipoBadgeSaida}>
-                                {mov.type}
-                              </span>
-                            </td>
-                            <td className={mov.type === 'ENTRADA' ? styles.dashboardTableQuantityGreen : styles.dashboardTableQuantityRed}>
-                              {mov.type === 'ENTRADA' ? `+${mov.quantity}` : `-${mov.quantity}`}
-                            </td>
-                            <td className={styles.dashboardTableReasonCell}>{mov.reason}</td>
-                            <td className={styles.dashboardTableAdminCell}>
-                              {mov.admin?.nome || 'Administrador'}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
+              <table className={styles.table}>
+                <thead>
+                  <tr><th>Data</th><th>Produto</th><th>Cor</th><th>Tam</th><th>Tipo</th><th>Qtd</th><th>Motivo</th><th>Responsável</th></tr>
+                </thead>
+                <tbody>
+                  {filteredMovements.map(mov => (
+                    <tr key={mov.id}>
+                      <td>{mov.date}</td>
+                      <td>{products.find(p => p.id === mov.productId)?.name || 'Produto'}</td>
+                      <td>{mov.colorName}</td>
+                      <td>{mov.size}</td>
+                      <td>{mov.type}</td>
+                      <td>{mov.type === 'ENTRADA' ? `+${mov.quantity}` : `-${mov.quantity}`}</td>
+                      <td>{mov.reason}</td>
+                      <td>{mov.admin?.nome || 'Administrador'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </section>
           </div>
         )}
-
       </main>
 
+      {selectedProductDetails && (
+        <div className={styles.modalOverlay} onClick={() => setSelectedProductDetails(null)}>
+          <div className={styles.modalContentBox} onClick={e => e.stopPropagation()}>
+            <button className={styles.modalCloseButton} onClick={() => setSelectedProductDetails(null)}>✕</button>
+
+            <div className={styles.modalGridContainer}>
+              <div>
+                {(() => {
+                  const imagensFiltradas = selectedColorForDetails && selectedProductDetails.rawImages
+                    ? selectedProductDetails.rawImages
+                        .filter((img: any) => img.corId === selectedColorForDetails || img.cor?.id === selectedColorForDetails)
+                        .sort((a: any, b: any) => (a.ordem ?? 0) - (b.ordem ?? 0))
+                        .map((img: any) => resolveImageUrl(img.url))
+                    : selectedProductDetails.images;
+
+                  const listaImagensFinal = imagensFiltradas.length > 0 ? imagensFiltradas : selectedProductDetails.images;
+
+                  return (
+                    <>
+                      <img
+                        src={resolveImageUrl(listaImagensFinal[activeImageIndex] || listaImagensFinal[0])}
+                        alt={selectedProductDetails.name}
+                        className={styles.modalMainImage}
+                      />
+
+                      {listaImagensFinal.length > 1 && (
+                        <div className={styles.modalThumbnailsList}>
+                          {listaImagensFinal.map((imgUrl: string, idx: number) => (
+                            <img
+                              key={idx}
+                              src={resolveImageUrl(imgUrl)}
+                              alt={`Miniatura ${idx + 1}`}
+                              onClick={() => setActiveImageIndex(idx)}
+                              className={`${styles.modalThumbItem} ${activeImageIndex === idx ? styles.modalThumbActive : styles.modalThumbInactive}`}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
+
+              <div>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' }}>
+                  <span className={styles.modalCategoryBadge} style={{ marginBottom: 0 }}>
+                    {selectedProductDetails.category}
+                  </span>
+                  {selectedProductDetails.gender && (
+                    <span className={styles.modalCategoryBadge} style={{ background: '#f3e8ff', color: '#6b21a8', marginBottom: 0 }}>
+                      {selectedProductDetails.gender}
+                    </span>
+                  )}
+                  <span className={styles.modalCategoryBadge} style={{ background: '#e0f2fe', color: '#0369a1', fontFamily: 'monospace', marginBottom: 0 }}>
+                    NCM {selectedProductDetails.ncm || NCM_PADRAO}
+                  </span>
+                </div>
+                <h2 className={styles.modalProductTitle}>{selectedProductDetails.name}</h2>
+
+                <div className={styles.modalPriceBlock}>
+                  {selectedProductDetails.hasOffer ? (
+                    <div className={styles.modalOfferFlex}>
+                      <span className={styles.modalOldPrice}>De R$ {selectedProductDetails.originalPrice.toFixed(2)}</span>
+                      <span className={styles.modalNewPrice}>Por R$ {selectedProductDetails.offerPrice.toFixed(2)}</span>
+                    </div>
+                  ) : (
+                    <span className={styles.modalNormalPrice}>R$ {selectedProductDetails.originalPrice.toFixed(2)}</span>
+                  )}
+                </div>
+
+                <div
+                  className={styles.modalDescriptionText}
+                  dangerouslySetInnerHTML={{
+                    __html: selectedProductDetails.description || 'Nenhuma descrição informada.'
+                  }}
+                />
+
+                {selectedProductDetails.colors && selectedProductDetails.colors.length > 0 && (
+                  <div className={styles.modalSectionGroup}>
+                    <label className={styles.modalSectionLabel}>Cores Disponíveis:</label>
+                    <div className={styles.modalColorsList}>
+                      {selectedProductDetails.colors.map((c: any, idx: number) => {
+                        const cId = c.id || selectedProductDetails.rawSizes?.find(s => s.cor?.nome === c.nome)?.corId || null;
+                        const isSelected = selectedColorForDetails === cId;
+                        const corIsDesativada = c.ativo === false || coresList.find(core => core.id === cId)?.ativo === false;
+
+                        return (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => {
+                              setSelectedColorForDetails(cId);
+                              setActiveImageIndex(0);
+                            }}
+                            className={`${styles.modalColorButton} ${isSelected ? styles.modalColorButtonSelected : styles.modalColorButtonUnselected}`}
+                            style={corIsDesativada ? { opacity: 0.55, textDecoration: 'line-through', backgroundColor: '#f1f5f9' } : undefined}
+                          >
+                            {c.hex && (
+                              <span
+                                className={`${styles.modalColorDot} ${corIsDesativada ? styles.corInativada : ''}`}
+                                style={{ backgroundColor: c.hex }}
+                              />
+                            )}
+                            {c.nome}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className={styles.modalSectionGroup}>
+                  <label className={styles.modalSectionLabel}>Estoque Disponível por Tamanho:</label>
+
+                  <div className={styles.modalSizesGrid}>
+                    {(() => {
+                      const rawSizes = selectedProductDetails.rawSizes || [];
+                      const tamanhosFiltrados = selectedColorForDetails
+                        ? rawSizes.filter(item => item.corId === selectedColorForDetails)
+                        : rawSizes;
+
+                      if (tamanhosFiltrados.length === 0) {
+                        return <p className={styles.emptyNotice}>Nenhuma variação de tamanho cadastrada.</p>;
+                      }
+
+                      return tamanhosFiltrados
+                        .sort((a: any, b: any) => {
+                          const ordA = a.tamanho?.ordem ?? tamanhosList.find(t => t.id === a.tamanhoId)?.ordem ?? 0;
+                          const ordB = b.tamanho?.ordem ?? tamanhosList.find(t => t.id === b.tamanhoId)?.ordem ?? 0;
+                          return ordA - ordB;
+                        })
+                        .map((item, idx) => {
+                          const sizeName = item.tamanho?.nome || item.tamanhoId || 'Único';
+                          const colorName = item.cor?.nome || 'Padrão';
+                          const baseEstoque = item.estoque ?? 0;
+                          const qtdReal = getAvailableStockByColorAndSize(selectedProductDetails.id, colorName, sizeName, baseEstoque);
+
+                          const corIsDesativada = item.cor?.ativo === false || coresList.find(c => c.id === item.corId)?.ativo === false;
+                          const itemIsDesativado = corIsDesativada || item.ativo === false || item.tamanho?.ativo === false;
+
+                          return (
+                            <div
+                              key={idx}
+                              className={`${styles.modalSizeItemBox} ${qtdReal > 0 ? styles.sizeBoxAvailable : styles.sizeBoxSoldOut}`}
+                              style={itemIsDesativado ? { opacity: 0.5, backgroundColor: '#f1f5f9', borderColor: '#cbd5e1' } : undefined}
+                            >
+                              <div
+                                className={styles.modalSizeName}
+                                style={itemIsDesativado ? { textDecoration: 'line-through', color: '#94a3b8' } : undefined}
+                              >
+                                {sizeName}
+                              </div>
+                              <div className={`${styles.modalSizeStockQty} ${qtdReal > 0 && !itemIsDesativado ? styles.textGreen : styles.textRed}`}>
+                                {itemIsDesativado ? 'Desativado' : qtdReal > 0 ? `${qtdReal} un` : 'Esgotado'}
+                              </div>
+                            </div>
+                          );
+                        });
+                    })()}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       <ClienteFichaModal
-        clienteId={fichaClienteId}
         isOpen={fichaModalOpen}
+        clienteId={fichaClienteId}
         onClose={fecharFichaCliente}
-        onUpdated={carregarClientesCrm}
+      />
+
+      <VendaBalcaoModal
+        isOpen={vendaBalcaoOpen}
+        onClose={async () => {
+          setVendaBalcaoOpen(false);
+          await handleVendaBalcaoConcluida();
+        }}
+        apiBaseUrl={API_URL}
+        produtos={produtosParaVendaBalcao}
+        clientes={clientesCrmList.map((cli) => ({
+          id: cli.id,
+          nome: cli.nome,
+          sobrenome: cli.sobrenome ?? '',
+          email: cli.email,
+          telefone: cli.telefone ?? undefined,
+          cpf: cli.cpf ?? undefined,
+          ativo: cli.ativo ?? true,
+          empresa: cli.empresa
+            ? {
+                cnpj: cli.empresa.cnpj,
+                razaoSocial: cli.empresa.razaoSocial,
+                nomeFantasia: cli.empresa.nomeFantasia ?? undefined,
+              }
+            : undefined,
+        }))}
       />
     </div>
   );

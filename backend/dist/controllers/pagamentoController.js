@@ -556,10 +556,25 @@ exports.pagamentoController = {
             if ((topic === 'payment' || topic === 'payment.updated' || !topic) && paymentId) {
                 const mpPaymentId = String(paymentId);
                 const paymentInfo = await paymentClient.get({ id: mpPaymentId });
-                const pedidoExistente = await prisma_1.prisma.pedido.findFirst({
+                const externalRef = paymentInfo?.external_reference
+                    ? String(paymentInfo.external_reference)
+                    : null;
+                let pedidoExistente = await prisma_1.prisma.pedido.findFirst({
                     where: { mpPaymentId },
                     include: { itens: true },
                 });
+                if (!pedidoExistente && externalRef) {
+                    pedidoExistente = await prisma_1.prisma.pedido.findUnique({
+                        where: { id: externalRef },
+                        include: { itens: true },
+                    });
+                    if (pedidoExistente && !pedidoExistente.mpPaymentId) {
+                        await prisma_1.prisma.pedido.update({
+                            where: { id: pedidoExistente.id },
+                            data: { mpPaymentId },
+                        });
+                    }
+                }
                 if (!pedidoExistente)
                     return;
                 if (pedidoExistente.status === 'CANCELADO') {
@@ -584,6 +599,7 @@ exports.pagamentoController = {
                             },
                             data: {
                                 status: 'PAGO',
+                                mpPaymentId,
                                 expiraEm: null,
                             },
                         });
@@ -625,6 +641,7 @@ exports.pagamentoController = {
                             },
                             data: {
                                 status: novoStatus,
+                                mpPaymentId,
                                 expiraEm: null,
                             },
                         });

@@ -1,5 +1,7 @@
 import { Request, Response } from 'express';
-import { MercadoPagoConfig, Payment } from 'mercadopago';
+import { MercadoPagoConfig, Payment, Preference } from 'mercadopago';
+import bcrypt from 'bcryptjs';
+import crypto from 'crypto';
 import { prisma } from '../lib/prisma';
 import { getIO } from '../socket';
 import { formatarPedidoFiscal } from './notaFiscalController';
@@ -11,11 +13,67 @@ const mpAccessToken =
   'APP_USR-6241648762325115-101109-22bbdb4d167baad86cf6c9f6f2776dc8-3529610690';
 const client = new MercadoPagoConfig({ accessToken: mpAccessToken });
 const paymentClient = new Payment(client);
+const preferenceClient = new Preference(client);
+
 const BACKEND_URL = (
   process.env.BACKEND_URL ||
   process.env.API_URL ||
   `http://localhost:${Number(process.env.PORT) || 3333}`
 ).replace(/\/+$/, '');
+
+const FRONTEND_URL = (
+  process.env.FRONTEND_URL ||
+  process.env.STORE_URL ||
+  'https://ninho.tamaralr.com.br'
+).replace(/\/+$/, '');
+
+function validarCpfMatematica(cpfRaw: string): boolean {
+  const cpf = String(cpfRaw || '').replace(/\D/g, '');
+  if (cpf.length !== 11) return false;
+  if (/^(\d)\1{10}$/.test(cpf)) return false;
+
+  let soma = 0;
+  for (let i = 1; i <= 9; i++) {
+    soma += parseInt(cpf.substring(i - 1, i), 10) * (11 - i);
+  }
+  let resto = (soma * 10) % 11;
+  if (resto === 10 || resto === 11) resto = 0;
+  if (resto !== parseInt(cpf.substring(9, 10), 10)) return false;
+
+  soma = 0;
+  for (let i = 1; i <= 10; i++) {
+    soma += parseInt(cpf.substring(i - 1, i), 10) * (12 - i);
+  }
+  resto = (soma * 10) % 11;
+  if (resto === 10 || resto === 11) resto = 0;
+  return resto === parseInt(cpf.substring(10, 11), 10);
+}
+
+async function registrarLogAdminSeguro(
+  req: Request,
+  acao: string,
+  detalhes: string,
+  pedidoId?: string
+) {
+  try {
+    const adminId = Number(
+      (req as any).user?.id || (req as any).userId || (req as any).user?.userId || 0
+    );
+    const logModel = (prisma as any).logAtividade;
+    if (logModel && typeof logModel.create === 'function') {
+      await logModel.create({
+        data: {
+          acao,
+          descricao: detalhes,
+          ...(adminId ? { userId: adminId } : {}),
+          ...(pedidoId ? { pedidoId } : {}),
+        },
+      });
+    }
+  } catch (err) {
+    console.warn('[LogAtividade Balcão] Não foi possível gravar log opcional:', err);
+  }
+}
 
 async function enfileirarNfeAssincrona(pedidoId: string, origem: string) {
   try {
@@ -36,8 +94,8 @@ function valorCaractereCnpjMp(char: string): number {
 }
 
 /**
-- Preserva o documento original no pedido/NF-e, mas gera CPF (11 dígitos) ou
-- CNPJ numérico (14 dígitos) para o campo identification do Mercado Pago.
+ * Preserva o documento original no pedido/NF-e, mas gera CPF (11 dígitos) ou
+ * CNPJ numérico (14 dígitos) para o campo identification do Mercado Pago.
  */
 function resolverIdentificacaoMercadoPago(
   isCnpj: boolean,
@@ -153,7 +211,6 @@ export const pedidoController = {
         return res.status(400).json({ message: 'O carrinho está vazio.' });
       }
 
-      // Se for um pedido sendo refeito via checkout, processa o pagamento e atualiza o pedido existente
       if (pedidoParaRefazerId) {
         const pedidoExistente = await prisma.pedido.findFirst({
           where: { id: String(pedidoParaRefazerId), userId: userId ? Number(userId) : undefined },
@@ -208,6 +265,7 @@ export const pedidoController = {
           if (issuer_id) paymentBody.issuer_id = Number(issuer_id);
         } else {
           paymentBody.payment_method_id = 'pix';
+          paymentBody.date_of_expiration = new Date(Date.now() + 15 * 60 * 1000).toISOString();
         }
 
         const mpResponse: any = await paymentClient.create({ body: paymentBody });
@@ -233,7 +291,12 @@ export const pedidoController = {
           data: {
             mpPaymentId: String(mpResponse.id),
             status: statusMapeado,
-            expiraEm: statusMapeado === 'PAGO' ? null : pedidoExistente.expiraEm,
+            expiraEm:
+              statusMapeado === 'PAGO'
+                ? null
+                : isPix
+                ? new Date(Date.now() + 15 * 60 * 1000)
+                : pedidoExistente.expiraEm,
             metodoPagamento: isCartao ? 'credit_card' : 'pix',
             createdAt: new Date(),
             historicoStatus: {
@@ -276,7 +339,6 @@ export const pedidoController = {
         });
       }
 
-      // Busca dados do usuário e da empresa (se houver) para montar o snapshot fiscal corretamente
       const usuarioLogado = userId
         ? await prisma.user.findUnique({
             where: { id: Number(userId) },
@@ -395,7 +457,6 @@ export const pedidoController = {
             metodoPagamento: metodoPagamento || 'PIX',
             status: 'PENDENTE',
 
-            // Snapshot do cliente / destinatário fiscal
             tipoFaturamento: snapshotTipoFaturamento,
             clienteNome: snapshotClienteNome,
             clienteNomeFantasia: snapshotClienteNomeFantasia,
@@ -474,6 +535,594 @@ export const pedidoController = {
       }
       console.error('Erro ao criar pedido:', error);
       return res.status(500).json({ message: 'Erro interno ao processar a criação do pedido.' });
+    }
+  },
+
+  // 0.1 Bloco 2 — Registrar Compra no Balcão / WhatsApp pelo Admin (Tarefa 2)
+  async criarPedidoBalcao(req: Request, res: Response) {
+    try {
+      const {
+        clienteId,
+        cadastroRapido,
+        cadastroCompleto,
+        itens,
+        valorFrete,
+        servicoFrete,
+        retiradaNoBalcao,
+        formaPagamentoBalcao, // 'PAGO_BALCAO' | 'PIX_MP' | 'LINK_MP'
+        observacaoBalcao,
+        enderecoEntrega,
+        enderecoCliente,
+        endereco,
+      } = req.body;
+
+      if (!Array.isArray(itens) || itens.length === 0) {
+        return res
+          .status(400)
+          .json({ message: 'Selecione ao menos um produto para a venda no balcão.' });
+      }
+
+      let clienteFinal: any = null;
+      let enderecoCadastroId: string | undefined;
+
+      if (clienteId) {
+        clienteFinal = await prisma.user.findUnique({
+          where: { id: Number(clienteId) },
+          include: {
+            empresa: { include: { enderecoFiscal: true } },
+            enderecos: { orderBy: { createdAt: 'desc' } },
+          },
+        });
+
+        if (!clienteFinal) {
+          return res.status(404).json({ message: 'Cliente selecionado não encontrado.' });
+        }
+
+        enderecoCadastroId =
+          clienteFinal.empresa?.enderecoFiscalId ||
+          clienteFinal.enderecos?.find((e: any) => e.tipo === 'FISCAL')?.id ||
+          clienteFinal.enderecos?.[0]?.id;
+      } else if (
+        (cadastroCompleto && typeof cadastroCompleto === 'object') ||
+        (cadastroRapido && typeof cadastroRapido === 'object')
+      ) {
+        const src = cadastroCompleto || cadastroRapido;
+        const tipoFat: 'PF' | 'PJ' = src.tipoFaturamento === 'PJ' ? 'PJ' : 'PF';
+
+        const nomeLimpo = String(src.nome || '').trim();
+        const sobrenomeLimpo = String(src.sobrenome || '').trim();
+        const telefoneLimpo = String(src.telefone || '').trim().replace(/\D/g, '');
+        const emailBruto = String(src.email || '').trim().toLowerCase();
+        const cpfLimpo = limparDocumento(src.cpf || src.documento || '').replace(/\D/g, '');
+
+        const [primeiroNome, ...restoNome] = nomeLimpo.split(/\s+/);
+        const nomeFinal = primeiroNome || '';
+        const sobrenomeFinal = sobrenomeLimpo || restoNome.join(' ');
+
+        if (!nomeFinal) {
+          return res.status(400).json({ message: 'Informe o nome do cliente.' });
+        }
+        if (!sobrenomeFinal) {
+          return res.status(400).json({ message: 'Informe o sobrenome do cliente.' });
+        }
+        if (!cpfLimpo || cpfLimpo.length !== 11 || !validarCpfMatematica(cpfLimpo)) {
+          return res.status(400).json({
+            message: 'Informe um CPF válido com 11 dígitos para o cadastro do cliente.',
+          });
+        }
+        if (!emailBruto || !emailBruto.includes('@')) {
+          return res.status(400).json({
+            message: 'Informe um e-mail válido para o cadastro e envio da NF-e.',
+          });
+        }
+        if (!telefoneLimpo || telefoneLimpo.length < 10) {
+          return res.status(400).json({
+            message: 'Informe um WhatsApp / telefone válido com DDD.',
+          });
+        }
+
+        const cpfDuplicado = await prisma.user.findUnique({
+          where: { cpf: cpfLimpo },
+        });
+        if (cpfDuplicado) {
+          return res.status(409).json({ message: 'Já existe um cliente cadastrado com este CPF.' });
+        }
+
+        const emailExistente = await prisma.user.findUnique({
+          where: { email: emailBruto },
+        });
+        if (emailExistente) {
+          return res.status(409).json({ message: 'Já existe um cliente cadastrado com este e-mail.' });
+        }
+
+        let empresaPayload: any = undefined;
+        if (tipoFat === 'PJ') {
+          const emp = src.empresa || {};
+          const cnpjLimpo = limparDocumento(emp.cnpj || '');
+          const razaoSocialLimpa = String(emp.razaoSocial || '').trim();
+          const nomeFantasiaLimpo = emp.nomeFantasia ? String(emp.nomeFantasia).trim() : null;
+          const indicadorIEFinal: 'CONTRIBUINTE' | 'ISENTO' | 'NAO_CONTRIBUINTE' =
+            emp.indicadorIE === 'CONTRIBUINTE' || emp.indicadorIE === 'ISENTO'
+              ? emp.indicadorIE
+              : 'NAO_CONTRIBUINTE';
+          const ieLimpa =
+            indicadorIEFinal === 'CONTRIBUINTE'
+              ? String(emp.inscricaoEstadual || '').trim()
+              : null;
+
+          if (!cnpjLimpo || !validarCnpjAlfanumerico(cnpjLimpo)) {
+            return res.status(400).json({ message: 'Informe um CNPJ válido para a empresa.' });
+          }
+          if (!razaoSocialLimpa) {
+            return res.status(400).json({ message: 'Informe a Razão Social da empresa.' });
+          }
+          if (indicadorIEFinal === 'CONTRIBUINTE' && !ieLimpa) {
+            return res.status(400).json({
+              message: 'Informe a Inscrição Estadual para empresa contribuinte de ICMS.',
+            });
+          }
+
+          const cnpjDuplicado = await prisma.empresa.findUnique({
+            where: { cnpj: cnpjLimpo },
+          });
+          if (cnpjDuplicado) {
+            return res.status(409).json({ message: 'Já existe uma empresa cadastrada com este CNPJ.' });
+          }
+
+          empresaPayload = {
+            create: {
+              cnpj: cnpjLimpo,
+              razaoSocial: razaoSocialLimpa,
+              nomeFantasia: nomeFantasiaLimpo,
+              indicadorIE: indicadorIEFinal,
+              inscricaoEstadual: ieLimpa,
+            },
+          };
+        }
+
+        const end = src.endereco || src.enderecoFiscal || {};
+        const cepLimpo = String(end.cep || '').replace(/\D/g, '');
+        const ruaLimpa = String(end.rua || end.logradouro || '').trim();
+        const numeroLimpo = String(end.numero || '').trim();
+        const bairroLimpo = String(end.bairro || '').trim();
+        const cidadeLimpa = String(end.cidade || '').trim();
+        const estadoLimpo = String(end.estado || end.uf || '').trim().toUpperCase();
+        const ibgeLimpo = end.codigoIbge ? String(end.codigoIbge).replace(/\D/g, '') : '';
+
+        if (
+          cepLimpo.length !== 8 ||
+          !ruaLimpa ||
+          !numeroLimpo ||
+          !bairroLimpo ||
+          !cidadeLimpa ||
+          estadoLimpo.length !== 2
+        ) {
+          return res.status(400).json({
+            message:
+              'Preencha o endereço completo (CEP, Rua, Número, Bairro, Cidade e UF) para emissão de NF-e.',
+          });
+        }
+
+        const senhaHashGerada = await bcrypt.hash(
+          crypto.randomBytes(12).toString('hex'),
+          10
+        );
+
+        const criado = await prisma.$transaction(async (tx) => {
+          const novoUser = await tx.user.create({
+            data: {
+              nome: nomeFinal,
+              sobrenome: sobrenomeFinal,
+              cpf: cpfLimpo,
+              email: emailBruto,
+              telefone: telefoneLimpo,
+              senhaHash: senhaHashGerada,
+              ...(empresaPayload ? { empresa: empresaPayload } : {}),
+            },
+            include: { empresa: true },
+          });
+
+          // Endereço do cadastro sempre salvo como FISCAL
+          const novoEnderecoFiscal = await tx.endereco.create({
+            data: {
+              userId: novoUser.id,
+              tipo: 'FISCAL',
+              principal: true,
+              cep: cepLimpo,
+              rua: ruaLimpa,
+              numero: numeroLimpo,
+              complemento: end.complemento ? String(end.complemento).trim() : null,
+              bairro: bairroLimpo,
+              cidade: cidadeLimpa,
+              estado: estadoLimpo,
+              codigoIbge: ibgeLimpo.length === 7 ? ibgeLimpo : null,
+              destinatario:
+                tipoFat === 'PJ'
+                  ? src.empresa?.razaoSocial || `${nomeFinal} ${sobrenomeFinal}`
+                  : `${nomeFinal} ${sobrenomeFinal}`,
+            },
+          });
+
+          if (tipoFat === 'PJ' && novoUser.empresa) {
+            await tx.empresa.update({
+              where: { id: novoUser.empresa.id },
+              data: { enderecoFiscalId: novoEnderecoFiscal.id },
+            });
+          }
+
+          const userCompleto = await tx.user.findUnique({
+            where: { id: novoUser.id },
+            include: {
+              empresa: { include: { enderecoFiscal: true } },
+              enderecos: { orderBy: { createdAt: 'desc' } },
+            },
+          });
+
+          return { userCompleto, enderecoId: novoEnderecoFiscal.id };
+        });
+
+        clienteFinal = criado.userCompleto;
+        enderecoCadastroId = criado.enderecoId;
+      } else {
+        return res.status(400).json({
+          message: 'Selecione um cliente existente ou preencha os dados do cadastro para NF-e.',
+        });
+      }
+
+      const formaPgto: 'PAGO_BALCAO' | 'PIX_MP' | 'LINK_MP' =
+        formaPagamentoBalcao === 'PIX_MP' || formaPagamentoBalcao === 'LINK_MP'
+          ? formaPagamentoBalcao
+          : 'PAGO_BALCAO';
+
+      const freteFinal = retiradaNoBalcao ? 0 : Number(valorFrete || 0);
+      const servicoFreteFinal = retiradaNoBalcao
+        ? 'Retirada no Balcão'
+        : String(servicoFrete || 'Entrega Combinada / WhatsApp');
+
+      const enderecoInformadoPayload = enderecoEntrega || enderecoCliente || endereco || null;
+
+      const pedidoCriado = await prisma.$transaction(async (tx) => {
+        let subtotalCalculado = 0;
+        const itensParaCriar: any[] = [];
+
+        for (const item of itens) {
+          const produtoId = String(item.produtoId || item.id);
+          const corNome = String(item.corNome || 'Padrão');
+          const tamanhoNome = String(item.tamanho || item.tamanhoNome || 'Único');
+          const qtdSolicitada = Math.max(1, Number(item.quantidade || 1));
+
+          const produtoEstoque = await tx.produtoEstoque.findFirst({
+            where: {
+              produtoId,
+              ...(item.corId
+                ? { corId: String(item.corId) }
+                : corNome !== 'Padrão'
+                  ? { cor: { nome: corNome } }
+                  : {}),
+              ...(item.tamanhoId
+                ? { tamanhoId: String(item.tamanhoId) }
+                : { tamanho: { nome: tamanhoNome } }),
+              ativo: true,
+            },
+            include: {
+              produto: { select: { id: true, nome: true, preco: true } },
+              cor: true,
+              tamanho: true,
+            },
+          });
+
+          if (!produtoEstoque) {
+            throw new Error(
+              `Variação não encontrada ou inativa para o produto (${corNome}/${tamanhoNome}).`
+            );
+          }
+
+          const baixou = await tx.produtoEstoque.updateMany({
+            where: {
+              id: produtoEstoque.id,
+              estoque: { gte: qtdSolicitada },
+            },
+            data: {
+              estoque: { decrement: qtdSolicitada },
+            },
+          });
+
+          if (baixou.count === 0) {
+            throw new Error(
+              `Estoque insuficiente para "${produtoEstoque.produto?.nome || 'Produto'}" (${corNome}/${tamanhoNome}).`
+            );
+          }
+
+          const precoUnit =
+            item.precoUnitario !== undefined && item.precoUnitario !== null
+              ? Number(item.precoUnitario)
+              : Number(produtoEstoque.produto?.preco || 0);
+
+          subtotalCalculado += precoUnit * qtdSolicitada;
+
+          itensParaCriar.push({
+            nomeProduto: String(item.nomeProduto || produtoEstoque.produto?.nome || 'Produto'),
+            quantidade: qtdSolicitada,
+            precoUnitario: precoUnit,
+            produto: { connect: { id: produtoId } },
+            ...(produtoEstoque.tamanhoId && {
+              tamanho: { connect: { id: produtoEstoque.tamanhoId } },
+            }),
+            ...(produtoEstoque.corId && {
+              cor: { connect: { id: produtoEstoque.corId } },
+            }),
+          });
+        }
+
+        const totalFinal = Number((subtotalCalculado + freteFinal).toFixed(2));
+        const statusInicial = formaPgto === 'PAGO_BALCAO' ? 'PAGO' : 'PENDENTE';
+
+        const usarPJ = Boolean(clienteFinal.empresa);
+        const nomeClienteSnapshot = usarPJ
+          ? clienteFinal.empresa.razaoSocial
+          : `${clienteFinal.nome || ''} ${clienteFinal.sobrenome || ''}`.trim() || 'Cliente Balcão';
+
+        const docSnapshot = usarPJ
+          ? limparDocumento(clienteFinal.empresa.cnpj)
+          : String(clienteFinal.cpf || '').replace(/\D/g, '');
+
+        let enderecoEntregaFinalId: string | undefined = enderecoCadastroId;
+        const enderecoFiscalPedidoId: string | undefined =
+          clienteFinal.empresa?.enderecoFiscalId ||
+          clienteFinal.enderecos?.find((e: any) => e.tipo === 'FISCAL')?.id ||
+          enderecoCadastroId;
+
+        const cepInformado = String(enderecoInformadoPayload?.cep || '').replace(/\D/g, '');
+        const ruaInformada = String(
+          enderecoInformadoPayload?.rua || enderecoInformadoPayload?.logradouro || ''
+        ).trim();
+
+        // Quando informado um endereço diferente na etapa 3, salva como 'ENTREGA'
+        // preservando o endereço 'FISCAL' do cadastro para o mesmo userId.
+        if (cepInformado.length === 8 && ruaInformada) {
+          const ibgeEnt = enderecoInformadoPayload?.codigoIbge
+            ? String(enderecoInformadoPayload.codigoIbge).replace(/\D/g, '')
+            : '';
+          const endEntregaCriado = await tx.endereco.create({
+            data: {
+              userId: clienteFinal.id,
+              tipo: 'ENTREGA',
+              principal: !enderecoCadastroId,
+              cep: cepInformado,
+              rua: ruaInformada,
+              numero: String(enderecoInformadoPayload?.numero || 'S/N').trim(),
+              complemento: enderecoInformadoPayload?.complemento
+                ? String(enderecoInformadoPayload.complemento).trim()
+                : null,
+              bairro: String(enderecoInformadoPayload?.bairro || '').trim(),
+              cidade: String(enderecoInformadoPayload?.cidade || '').trim(),
+              estado: String(
+                enderecoInformadoPayload?.estado || enderecoInformadoPayload?.uf || 'SC'
+              )
+                .trim()
+                .toUpperCase(),
+              codigoIbge: ibgeEnt.length === 7 ? ibgeEnt : null,
+              destinatario: nomeClienteSnapshot,
+            },
+          });
+          enderecoEntregaFinalId = endEntregaCriado.id;
+        }
+
+        if (!enderecoEntregaFinalId) {
+          throw new Error(
+            'Não foi possível vincular um endereço ao pedido. Cadastre ou preencha um endereço válido.'
+          );
+        }
+
+        // PIX expira em 15 minutos; Link de pagamento / cartão mantém 48 horas
+        const expiraEmData =
+          statusInicial === 'PENDENTE'
+            ? formaPgto === 'PIX_MP'
+              ? new Date(Date.now() + 15 * 60 * 1000)
+              : new Date(Date.now() + 48 * 60 * 60 * 1000)
+            : null;
+
+        const obsHistorico =
+          formaPgto === 'PAGO_BALCAO'
+            ? `Venda no balcão/WhatsApp confirmada como PAGA.${observacaoBalcao ? ` Obs: ${observacaoBalcao}` : ''}`
+            : `Venda no balcão/WhatsApp criada aguardando pagamento (${formaPgto}).${observacaoBalcao ? ` Obs: ${observacaoBalcao}` : ''}`;
+
+        return tx.pedido.create({
+          data: {
+            subtotal: Number(subtotalCalculado.toFixed(2)),
+            valorFrete: freteFinal,
+            valorTotal: totalFinal,
+            servicoFrete: servicoFreteFinal,
+            metodoPagamento:
+              formaPgto === 'PAGO_BALCAO'
+                ? 'balcao_confirmado'
+                : formaPgto === 'PIX_MP'
+                ? 'pix'
+                : 'checkout_link',
+            status: statusInicial,
+            expiraEm: expiraEmData,
+            tipoFaturamento: usarPJ ? 'PJ' : 'PF',
+            clienteNome: nomeClienteSnapshot,
+            clienteNomeFantasia: usarPJ ? clienteFinal.empresa.nomeFantasia || null : null,
+            clienteEmail: clienteFinal.email || '',
+            clienteCpf: docSnapshot,
+            clienteIndicadorIE: usarPJ ? clienteFinal.empresa.indicadorIE : 'NAO_CONTRIBUINTE',
+            clienteInscricaoEstadual:
+              usarPJ && clienteFinal.empresa.indicadorIE === 'CONTRIBUINTE'
+                ? clienteFinal.empresa.inscricaoEstadual || null
+                : null,
+            clienteFone: clienteFinal.telefone || null,
+            user: { connect: { id: clienteFinal.id } },
+            endereco: { connect: { id: enderecoEntregaFinalId } },
+            ...(enderecoFiscalPedidoId && {
+              enderecoFiscal: { connect: { id: enderecoFiscalPedidoId } },
+            }),
+            historicoStatus: {
+              create: {
+                status: statusInicial,
+                observacao: obsHistorico,
+              },
+            },
+            itens: {
+              create: itensParaCriar,
+            },
+          },
+          include: {
+            itens: {
+              include: {
+                produto: { include: { imagens: true } },
+                cor: true,
+                tamanho: true,
+              },
+            },
+            endereco: true,
+            enderecoFiscal: true,
+            historicoStatus: { orderBy: { data: 'asc' } },
+          },
+        });
+      });
+
+      let qrCodePix: string | undefined;
+      let qrCodeBase64Pix: string | undefined;
+      let paymentLink: string | undefined;
+      let mpPaymentIdGerado: string | undefined;
+
+      const docLimpoPedido = limparDocumento(pedidoCriado.clienteCpf || '');
+      const isCnpjPedido =
+        (pedidoCriado as any).tipoFaturamento === 'PJ' || validarCnpjAlfanumerico(docLimpoPedido);
+      const identificacaoMp = resolverIdentificacaoMercadoPago(isCnpjPedido, docLimpoPedido);
+
+      if (formaPgto === 'PIX_MP') {
+        const expiracaoPixIso = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+
+        const mpPix: any = await paymentClient.create({
+          body: {
+            transaction_amount: Number(pedidoCriado.valorTotal),
+            description: `Pedido #${pedidoCriado.id.slice(0, 8)} - Ninho de Promessas`,
+            notification_url: `${BACKEND_URL}/api/webhooks/mercadopago`,
+            payment_method_id: 'pix',
+            date_of_expiration: expiracaoPixIso,
+            payer: {
+              email: pedidoCriado.clienteEmail || 'cliente@ninhodepromessas.com.br',
+              first_name: (clienteFinal.nome || pedidoCriado.clienteNome || 'Cliente')
+                .trim()
+                .split(' ')[0],
+              last_name: (clienteFinal.sobrenome || '').trim(),
+              identification: {
+                type: identificacaoMp.type,
+                number: identificacaoMp.number,
+              },
+            },
+          },
+        });
+
+        mpPaymentIdGerado = String(mpPix.id);
+        qrCodePix = mpPix.point_of_interaction?.transaction_data?.qr_code;
+        qrCodeBase64Pix = mpPix.point_of_interaction?.transaction_data?.qr_code_base64;
+
+        await prisma.pedido.update({
+          where: { id: pedidoCriado.id },
+          data: { mpPaymentId: mpPaymentIdGerado },
+        });
+      } else if (formaPgto === 'LINK_MP') {
+        const pref: any = await preferenceClient.create({
+          body: {
+            external_reference: pedidoCriado.id,
+            notification_url: `${BACKEND_URL}/api/webhooks/mercadopago`,
+            back_urls: {
+              success: `${FRONTEND_URL}/minha-conta/pedidos`,
+              pending: `${FRONTEND_URL}/minha-conta/pedidos`,
+              failure: `${FRONTEND_URL}/minha-conta/pedidos`,
+            },
+            auto_return: 'approved',
+            payer: {
+              name: clienteFinal.nome || pedidoCriado.clienteNome || 'Cliente',
+              surname: clienteFinal.sobrenome || '',
+              email: pedidoCriado.clienteEmail || 'cliente@ninhodepromessas.com.br',
+              identification: {
+                type: identificacaoMp.type,
+                number: identificacaoMp.number,
+              },
+            },
+            items: [
+              ...pedidoCriado.itens.map((it: any) => ({
+                id: it.produtoId || it.id,
+                title: `${it.nomeProduto}${it.cor?.nome ? ` (${it.cor.nome}` : ''}${
+                  it.tamanho?.nome ? ` - ${it.tamanho.nome})` : it.cor?.nome ? ')' : ''
+                }`,
+                quantity: Number(it.quantidade),
+                unit_price: Number(it.precoUnitario),
+                currency_id: 'BRL',
+              })),
+              ...(Number(pedidoCriado.valorFrete) > 0
+                ? [
+                    {
+                      id: 'frete',
+                      title: `Frete (${pedidoCriado.servicoFrete || 'Entrega'})`,
+                      quantity: 1,
+                      unit_price: Number(pedidoCriado.valorFrete),
+                      currency_id: 'BRL',
+                    },
+                  ]
+                : []),
+            ],
+          },
+        });
+
+        paymentLink = pref.init_point || pref.sandbox_init_point;
+      } else if (formaPgto === 'PAGO_BALCAO') {
+        await enfileirarNfeAssincrona(pedidoCriado.id, 'venda-balcao-paga');
+      }
+
+      await registrarLogAdminSeguro(
+        req,
+        'VENDA_BALCAO_WHATSAPP',
+        `Pedido #${pedidoCriado.id.slice(0, 8)} criado para ${pedidoCriado.clienteNome} (R$ ${Number(
+          pedidoCriado.valorTotal
+        ).toFixed(2)}) via ${formaPgto}.`,
+        pedidoCriado.id
+      );
+
+      const io = getIO();
+      if (io) {
+        io.to(`usuario_${clienteFinal.id}`).emit('novoPedidoCriado', pedidoCriado);
+        io.emit('novoPedidoCriado', pedidoCriado);
+      }
+
+      return res.status(201).json({
+        message: 'Pedido de balcão / WhatsApp registrado com sucesso!',
+        pedido: {
+          ...pedidoCriado,
+          ...formatarPedidoFiscal(pedidoCriado),
+          mpPaymentId: mpPaymentIdGerado || pedidoCriado.mpPaymentId,
+          qrCodePix,
+          qrCodeBase64Pix,
+          paymentLink,
+        },
+        pagamento: {
+          tipo: formaPgto,
+          qrCodePix,
+          qrCodeBase64Pix,
+          paymentLink,
+        },
+      });
+    } catch (error: any) {
+      if (
+        error?.message?.includes('Estoque') ||
+        error?.message?.includes('Variação') ||
+        error?.message?.includes('CPF') ||
+        error?.message?.includes('CNPJ') ||
+        error?.message?.includes('e-mail') ||
+        error?.message?.includes('nome') ||
+        error?.message?.includes('sobrenome') ||
+        error?.message?.includes('WhatsApp') ||
+        error?.message?.includes('endereço') ||
+        error?.message?.includes('Inscrição Estadual')
+      ) {
+        return res.status(400).json({ message: error.message });
+      }
+      console.error('Erro ao registrar venda no balcão:', error);
+      return res.status(500).json({ message: 'Erro interno ao registrar compra no balcão.' });
     }
   },
 
@@ -862,11 +1511,14 @@ export const pedidoController = {
         (pedido as any).tipoFaturamento === 'PJ' || validarCnpjAlfanumerico(documentoLimpo);
       const identificacaoMp = resolverIdentificacaoMercadoPago(isCnpj, documentoLimpo);
 
+      const expiracaoPixDate = new Date(Date.now() + 15 * 60 * 1000);
+
       const paymentBody = {
         transaction_amount: Number(pedido.valorTotal),
         description: `Refazendo pagamento Pedido #${pedido.id.slice(0, 8)}`,
         notification_url: `${BACKEND_URL}/api/webhooks/mercadopago`,
         payment_method_id: 'pix',
+        date_of_expiration: expiracaoPixDate.toISOString(),
         payer: {
           email: pedido.clienteEmail || user?.email || 'cliente@ninhodepromessas.com.br',
           first_name: (user?.nome || pedido.clienteNome || 'Cliente').trim().split(' ')[0],
@@ -885,12 +1537,13 @@ export const pedidoController = {
         data: {
           mpPaymentId: String(mpResponse.id),
           status: 'PENDENTE',
+          expiraEm: expiracaoPixDate,
           metodoPagamento: 'pix',
           createdAt: new Date(),
           historicoStatus: {
             create: {
               status: 'PENDENTE',
-              observacao: 'Novo código PIX gerado para nova tentativa de pagamento.',
+              observacao: 'Novo código PIX gerado para nova tentativa de pagamento (expira em 15 min).',
             },
           },
         },
