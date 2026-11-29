@@ -33,7 +33,7 @@ const getImageUrl = (url?: string | null) => {
       finalUrl = `${ASSETS_BASE_URL}${parsed.pathname}${parsed.search}`;
     } catch {
       const relativePath = finalUrl.replace(
-        /^https?:\/\/(localhost:3333|127\.0\.0\.1:3333|ninhoback\.tamaralr\.com\.br|tamaralr\.com.br)/,
+        /^https?:\/\/(localhost:3333|127\.0\.0\.1:3333|ninhoback\.tamaralr\.com\.br|tamaralr\.com\.br)/,
         ''
       );
       finalUrl = `${ASSETS_BASE_URL}${relativePath.startsWith('/') ? '' : '/'}${relativePath}`;
@@ -125,6 +125,13 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
         setErroFrete('Nenhuma opção de frete disponível para este CEP.');
       }
     } catch (err: any) {
+      if (err?.response?.status === 401) {
+        onClose();
+        if (window.location.pathname !== '/login') {
+          window.location.replace('/login');
+        }
+        return;
+      }
       console.error('Erro ao calcular frete:', err);
       setErroFrete(err.response?.data?.message || 'Erro ao calcular o frete para este CEP.');
     } finally {
@@ -138,7 +145,6 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   return (
     <div className={styles.overlay} onClick={onClose}>
       <div className={styles.drawer} onClick={(e) => e.stopPropagation()}>
-        {/* Cabeçalho do Carrinho */}
         <div className={styles.header}>
           <h2>Seu Carrinho ({quantidadeTotal})</h2>
           <button type="button" className={styles.closeButton} onClick={onClose}>
@@ -146,7 +152,6 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
           </button>
         </div>
 
-        {/* Opção "Selecionar Todos" */}
         {itensDisponiveis.length > 0 && (
           <div className={styles.selectAllRow}>
             <input
@@ -164,7 +169,6 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
           </div>
         )}
 
-        {/* Lista de Produtos */}
         <div className={styles.itemList}>
           {itens.length === 0 ? (
             <div className={styles.emptyCart}>
@@ -179,7 +183,6 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   item.esgotado ? styles.cartItemSoldOut : ''
                 }`}
               >
-                {/* Checkbox de Seleção - BLOQUEADO SE ESGOTADO */}
                 <input
                   type="checkbox"
                   className={styles.checkboxInput}
@@ -202,13 +205,11 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                     </span>
                   </div>
 
-                  {/* Variações */}
                   <div className={styles.variations}>
                     {item.tamanho && <span className={styles.badge}>Tam: {item.tamanho.nome}</span>}
                     {item.cor && <span className={styles.badge}>Cor: {item.cor.nome}</span>}
                   </div>
 
-                  {/* Aviso Visual de Esgotado */}
                   {item.esgotado && (
                     <div className={styles.soldOutWarning}>⚠️ Esgotado</div>
                   )}
@@ -245,7 +246,6 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
             ))
           )}
 
-          {/* Seção de Frete */}
           {itensSelecionados.length > 0 && (
             <div className={styles.freteSection}>
               <label className={styles.freteLabel}>🚚 Calcular Frete e Prazo</label>
@@ -300,7 +300,6 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
           )}
         </div>
 
-        {/* Rodapé Fixo */}
         {itens.length > 0 && (
           <div className={styles.footer}>
             <div className={styles.subtotalRow}>

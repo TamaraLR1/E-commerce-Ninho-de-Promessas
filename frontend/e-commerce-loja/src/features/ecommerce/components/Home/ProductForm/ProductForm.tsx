@@ -78,6 +78,10 @@ export const ProductForm: React.FC = () => {
       setFeedback({ text: 'Produto cadastrado com sucesso!', type: 'success' });
       navigate('/');
     } catch (error: any) {
+      if (error?.response?.status === 401) {
+        navigate('/login', { replace: true });
+        return;
+      }
       setFeedback({
         text: error.response?.data?.error || error.response?.data?.message || 'Não foi possível cadastrar o produto.',
         type: 'error',

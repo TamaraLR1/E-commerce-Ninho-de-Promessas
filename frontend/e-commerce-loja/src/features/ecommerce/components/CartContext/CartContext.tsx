@@ -51,6 +51,16 @@ interface CartContextData {
 
 const CartContext = createContext<CartContextData>({} as CartContextData);
 
+const redirectToLoginIfUnauthorized = (error: any): boolean => {
+  if (error?.response?.status === 401) {
+    if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+      window.location.replace('/login');
+    }
+    return true;
+  }
+  return false;
+};
+
 export const CartProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [itens, setItens] = useState<ItemCarrinho[]>([]);
   const [loading, setLoading] = useState(false);
@@ -203,7 +213,7 @@ export const CartProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
       itensParaSincronizarBackend.forEach(({ id, quantidade }) => {
         api.put(`/carrinho/item/${id}`, { quantidade }).catch((err) => {
-          if (err?.response?.status !== 401) {
+          if (!redirectToLoginIfUnauthorized(err)) {
             console.error('Erro ao sincronizar quantidade no carrinho:', err);
           }
         });
@@ -258,7 +268,7 @@ export const CartProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     await Promise.all(
       atualizacoesBackend.map(({ id, quantidade }) =>
         api.put(`/carrinho/item/${id}`, { quantidade }).catch((err) => {
-          if (err?.response?.status !== 401) {
+          if (!redirectToLoginIfUnauthorized(err)) {
             console.error('Erro ao persistir quantidade ajustada no carrinho:', err);
           }
         })
@@ -283,7 +293,6 @@ export const CartProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     );
   };
 
-  // Totais derivados diretamente da lista atualizada de itens
   const quantidadeTotal = itens
     .filter((item) => !item.esgotado)
     .reduce((acc, item) => acc + Number(item.quantidade || 0), 0);
@@ -316,6 +325,7 @@ export const CartProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       await api.post('/carrinho/item', params);
       await carregarCarrinho();
     } catch (error) {
+      if (redirectToLoginIfUnauthorized(error)) return;
       console.error('Erro ao adicionar item ao carrinho:', error);
       throw error;
     }
@@ -328,6 +338,7 @@ export const CartProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       await api.put(`/carrinho/item/${itemId}`, { quantidade: novaQuantidade });
       await carregarCarrinho();
     } catch (error) {
+      if (redirectToLoginIfUnauthorized(error)) return;
       console.error('Erro ao atualizar quantidade:', error);
       throw error;
     }
@@ -338,6 +349,7 @@ export const CartProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       await api.delete(`/carrinho/item/${itemId}`);
       await carregarCarrinho();
     } catch (error) {
+      if (redirectToLoginIfUnauthorized(error)) return;
       console.error('Erro ao remover item do carrinho:', error);
       throw error;
     }
@@ -348,6 +360,7 @@ export const CartProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       await api.delete('/carrinho/limpar');
       await carregarCarrinho();
     } catch (error) {
+      if (redirectToLoginIfUnauthorized(error)) return;
       console.error('Erro ao limpar carrinho:', error);
       throw error;
     }

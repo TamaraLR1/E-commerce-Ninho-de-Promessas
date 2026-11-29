@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
 import { initMercadoPago, Payment } from '@mercadopago/sdk-react';
 import { useCart } from '../../components/CartContext/CartContext';
@@ -172,6 +172,14 @@ function extrairIdsItem(item: any) {
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPaymentSuccess, total }) => {
   const { itens, subtotalSelecionados, limparCarrinho, sincronizarItensComConferencia } = useCart();
 
+  const handleSessionExpired = useCallback(() => {
+    localStorage.removeItem('pedidoParaRefazerId');
+    onClose();
+    if (window.location.pathname !== '/login') {
+      window.location.replace('/login');
+    }
+  }, [onClose]);
+
   // Estados para suportar o refazer pedido do histórico
   const [itensPedidoRefazer, setItensPedidoRefazer] = useState<any[]>([]);
   const [carregandoRefazer, setCarregandoRefazer] = useState<boolean>(false);
@@ -202,7 +210,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
             }));
             setItensPedidoRefazer(itensFormatados);
           }
-        } catch (err) {
+        } catch (err: any) {
+          if (err?.response?.status === 401) {
+            handleSessionExpired();
+            return;
+          }
           console.error('Erro ao carregar pedido para refazer:', err);
         } finally {
           setCarregandoRefazer(false);
@@ -210,7 +222,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
       };
       buscarPedidoOriginal();
     }
-  }, [pedidoIdRefazer]);
+  }, [pedidoIdRefazer, handleSessionExpired]);
 
   const itensSelecionadosOriginais = pedidoIdRefazer
     ? itensPedidoRefazer
@@ -263,7 +275,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
   const [step, setStep] = useState<number>(1);
   const [clienteLogadoId, setClienteLogadoId] = useState<string>('');
 
-  // Dados PF / PJ e Endereço Fiscal para NF-e
   const [dadosCliente, setDadosCliente] = useState<{
     nomeCompleto: string;
     cpf: string;
@@ -291,7 +302,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
   });
   const [salvandoEnderecoFiscal, setSalvandoEnderecoFiscal] = useState<boolean>(false);
 
-  // Etapa 1: Endereço de Entrega
   const [endereco, setEndereco] = useState<EnderecoEntrega>({
     cep: '',
     logradouro: '',
@@ -304,23 +314,19 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
   const [loadingCep, setLoadingCep] = useState<boolean>(false);
   const [erroCep, setErroCep] = useState<string>('');
 
-  // Etapa 2: Frete
   const [opcoesFrete, setOpcoesFrete] = useState<OpcaoFrete[]>([]);
   const [freteSelecionado, setFreteSelecionado] = useState<OpcaoFrete | null>(null);
   const [loadingFrete, setLoadingFrete] = useState<boolean>(false);
 
-  // Cupons
   const [codigoCupomInput, setCodigoCupomInput] = useState<string>('');
   const [cupomAplicado, setCupomAplicado] = useState<{ codigo: string; tipo: 'PERCENTUAL' | 'FIXO'; valor: number } | null>(null);
   const [loadingCupom, setLoadingCupom] = useState<boolean>(false);
   const [erroCupom, setErroCupom] = useState<string>('');
 
-  // Etapa 3: Pagamento
   const [metodoPagamento, setMetodoPagamento] = useState<MetodoPagamentoTipo>('pix');
   const [loadingPagamento, setLoadingPagamento] = useState<boolean>(false);
   const [erroPagamento, setErroPagamento] = useState<string>('');
 
-  // Resultado PIX e Cronômetro de 15 minutos
   const [dadosPix, setDadosPix] = useState<{ qrCode: string; qrCodeBase64: string } | null>(null);
   const [copiado, setCopiado] = useState<boolean>(false);
   const [tempoRestantePix, setTempoRestantePix] = useState<number>(15 * 60);
@@ -488,6 +494,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
         setErroCupom('Resposta inválida do servidor ao validar cupom.');
       }
     } catch (err: any) {
+      if (err?.response?.status === 401) {
+        handleSessionExpired();
+        return;
+      }
       setErroCupom(err.response?.data?.message || 'Cupom inválido ou expirado.');
     } finally {
       setLoadingCupom(false);
@@ -610,6 +620,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
         setRevisaoConfirmada(false);
       }
     } catch (err: any) {
+      if (err?.response?.status === 401) {
+        handleSessionExpired();
+        return;
+      }
       console.error('Erro ao conferir estoque:', err);
       setErroConferencia(err.response?.data?.message || 'Não foi possível conferir a disponibilidade dos itens agora.');
       setItensConfirmadosPagamento(null);
@@ -840,6 +854,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
       setErroCep('');
       await resolverEnderecoFiscalIdParaEnvio();
     } catch (err: any) {
+      if (err?.response?.status === 401) {
+        handleSessionExpired();
+        return;
+      }
       setErroCep(err.message || 'Erro ao salvar endereço fiscal.');
       return;
     }
@@ -885,6 +903,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
       setOpcoesFrete(listaOpcoes);
       setFreteSelecionado(OPCAO_RETIRADA);
     } catch (err: any) {
+      if (err?.response?.status === 401) {
+        handleSessionExpired();
+        return;
+      }
       setOpcoesFrete([OPCAO_RETIRADA]);
       setFreteSelecionado(OPCAO_RETIRADA);
     } finally {
@@ -1050,6 +1072,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
         }
       }
     } catch (err: any) {
+      if (err?.response?.status === 401) {
+        handleSessionExpired();
+        return;
+      }
       console.error('Erro ao processar pagamento:', err);
 
       if (err.response?.status === 409 && Array.isArray(err.response?.data?.itensIndisponiveis)) {
@@ -1166,7 +1192,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
           </div>
         ) : (
           <>
-            {/* ETAPA 1: ENDEREÇO E DADOS DA NOTA FISCAL */}
             {step === 1 && (
               <form onSubmit={handleAvancarParaFrete} className={styles.stepForm}>
                 <h3>📍 Etapa 1: Endereço de Entrega</h3>
@@ -1438,7 +1463,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
               </form>
             )}
 
-            {/* ETAPA 2: FORMA DE ENVIO */}
             {step === 2 && (
               <div className={styles.stepForm}>
                 <h3>🚚 Etapa 2: Escolha a Forma de Envio</h3>
@@ -1486,7 +1510,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
                   </div>
                 )}
 
-                {/* CUPOM */}
                 <div className={styles.couponBox}>
                   <label className={styles.couponLabel}>🎟️ Possui cupom de desconto?</label>
                   {cupomAplicado ? (
@@ -1566,7 +1589,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
               </div>
             )}
 
-            {/* ETAPA 3: CONFERÊNCIA DE ITENS + PAGAMENTO */}
             {step === 3 && (
               <div className={styles.stepForm}>
                 <h3>💳 Etapa 3: Conferência e Pagamento</h3>
@@ -1610,7 +1632,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
                   </div>
                 ) : (
                   <>
-                    {/* BLOCO DE CONFERÊNCIA DE TODOS OS ITENS SELECIONADOS */}
                     <div className={styles.reviewSection}>
                       <div className={styles.reviewHeader}>
                         <strong>Itens selecionados ({itensConferidos.length || listaReferenciaEtapa3.length})</strong>
@@ -1783,7 +1804,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose, onPayment
                       )}
                     </div>
 
-                    {/* MÉTODOS DE PAGAMENTO */}
                     {podeExibirPagamento && itensAtivos.length > 0 && (
                       <>
                         <div className={styles.paymentMethodsGrid}>

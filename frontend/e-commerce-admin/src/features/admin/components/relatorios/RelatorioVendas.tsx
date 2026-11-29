@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import styles from './RelatorioVendas.module.css';
+import { triggerAdminSessionExpired } from '../../../../App';
 
 interface ItemRelatorioVenda {
   produtoId: string;
@@ -33,6 +34,11 @@ export const RelatorioVendas: React.FC<RelatorioVendasProps> = ({ apiUrl }) => {
       const response = await fetch(`${apiUrl}/relatorios/vendas-variacao`, {
         credentials: 'include',
       });
+
+      if (response.status === 401) {
+        triggerAdminSessionExpired();
+        return;
+      }
 
       if (response.ok) {
         const result = await response.json();

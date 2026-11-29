@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import styles from './CupomManager.module.css';
+import { triggerAdminSessionExpired } from '../../../App';
 
 interface Cupom {
   id: string;
@@ -27,6 +28,10 @@ export const CupomManager: React.FC<CupomManagerProps> = ({ apiUrl }) => {
   const carregarCupons = useCallback(async () => {
     try {
       const response = await fetch(`${apiUrl}/cupons`, { credentials: 'include' });
+      if (response.status === 401) {
+        triggerAdminSessionExpired();
+        return;
+      }
       if (response.ok) {
         const data = await response.json();
         setCupons(Array.isArray(data) ? data : []);
@@ -75,6 +80,11 @@ export const CupomManager: React.FC<CupomManagerProps> = ({ apiUrl }) => {
         }),
       });
 
+      if (response.status === 401) {
+        triggerAdminSessionExpired();
+        return;
+      }
+
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || 'Erro ao cadastrar cupom.');
 
@@ -97,6 +107,12 @@ export const CupomManager: React.FC<CupomManagerProps> = ({ apiUrl }) => {
         method: 'PATCH',
         credentials: 'include',
       });
+
+      if (response.status === 401) {
+        triggerAdminSessionExpired();
+        return;
+      }
+
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || 'Erro ao alterar status.');
 

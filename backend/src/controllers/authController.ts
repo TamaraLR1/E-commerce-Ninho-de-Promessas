@@ -42,6 +42,23 @@ function validarTelefone(telRaw?: string | null): boolean {
   return digits.length === 10 || digits.length === 11;
 }
 
+function parseDataNascimento(valor?: string | null): Date | null {
+  if (!valor) return null;
+  const texto = String(valor).trim();
+  if (!texto) return null;
+
+  const matchIsoDate = /^(\d{4})-(\d{2})-(\d{2})$/.exec(texto);
+  if (matchIsoDate) {
+    const ano = Number(matchIsoDate[1]);
+    const mes = Number(matchIsoDate[2]) - 1;
+    const dia = Number(matchIsoDate[3]);
+    return new Date(Date.UTC(ano, mes, dia, 12, 0, 0));
+  }
+
+  const parsed = new Date(texto);
+  return isNaN(parsed.getTime()) ? null : parsed;
+}
+
 function gerarTokenRecuperacao() {
   const tokenPuro = crypto.randomBytes(32).toString('hex');
   const tokenHash = crypto.createHash('sha256').update(tokenPuro).digest('hex');
@@ -193,11 +210,7 @@ export class AuthController {
       }
 
       const senhaHash = await bcrypt.hash(senha, 8);
-
-      const formattedDataNascimento =
-        dataNascimento && String(dataNascimento).trim() !== ''
-          ? new Date(dataNascimento)
-          : null;
+      const formattedDataNascimento = parseDataNascimento(dataNascimento);
 
       const createdUser = await prisma.$transaction(async (tx) => {
         const newUser = await tx.user.create({
@@ -277,48 +290,72 @@ export class AuthController {
   }
 
   async login(req: Request, res: Response): Promise<Response> {
-    const { email, senha } = req.body;
-    const emailLimpo = cleanText(email).toLowerCase();
+    try {
+      const { email, senha } = req.body;
+      const emailLimpo = cleanText(email).toLowerCase();
 
-    if (!emailLimpo || !senha) {
-      return res.status(400).json({ error: 'E-mail e senha são obrigatórios.' });
+      if (!emailLimpo || !senha) {
+        return res.status(400).json({ error: 'E-mail e senha são obrigatórios.' });
+      }
+
+      const user = await prisma.user.findUnique({ where: { email: emailLimpo } });
+      if (!user) {
+        return res.status(401).json({ error: 'E-mail ou senha inválidos.' });
+      }
+
+      const passwordMatch = await bcrypt.compare(senha, user.senhaHash);
+      if (!passwordMatch) {
+        return res.status(401).json({ error: 'E-mail ou senha inválidos.' });
+      }
+
+      const secret = process.env.JWT_SECRET;
+      if (!secret) {
+        console.error('JWT_SECRET não configurado no ambiente.');
+        return res.status(500).json({ error: 'Erro de configuração de autenticação.' });
+      }
+
+      const token = jwt.sign({ id: user.id }, secret, { expiresIn: '1d' });
+
+      const isProduction = process.env.NODE_ENV === 'production';
+      const oneDayInMs = 24 * 60 * 60 * 1000;
+
+      res.cookie('token', token, {
+        httpOnly: true,
+        secure: isProduction,
+        sameSite: 'lax',
+        path: '/',
+        maxAge: oneDayInMs,
+      });
+
+      return res.json({
+        user: {
+          id: user.id,
+          nome: user.nome,
+          email: user.email,
+        },
+      });
+    } catch (error) {
+      console.error('Erro ao realizar login:', error);
+      return res.status(500).json({ error: 'Erro interno ao realizar login.' });
     }
-
-    const user = await prisma.user.findUnique({ where: { email: emailLimpo } });
-    if (!user) {
-      return res.status(401).json({ error: 'E-mail ou senha inválidos.' });
-    }
-
-    const passwordMatch = await bcrypt.compare(senha, user.senhaHash);
-    if (!passwordMatch) {
-      return res.status(401).json({ error: 'E-mail ou senha inválidos.' });
-    }
-
-    const secret = process.env.JWT_SECRET || 'seu_segredo_jwt_padrao';
-    const token = jwt.sign({ id: user.id }, secret, { expiresIn: '1d' });
-
-    const isProduction = process.env.NODE_ENV === 'production';
-    const oneDayInMs = 24 * 60 * 60 * 1000;
-
-    res.cookie('token', token, {
-      httpOnly: true,
-      secure: isProduction,
-      sameSite: 'lax',
-      maxAge: oneDayInMs,
-    });
-
-    return res.json({
-      user: {
-        id: user.id,
-        nome: user.nome,
-        email: user.email,
-      },
-    });
   }
 
   async logout(req: Request, res: Response): Promise<Response> {
-    res.clearCookie('token');
-    return res.json({ message: 'Logout realizado com sucesso.' });
+    try {
+      const isProduction = process.env.NODE_ENV === 'production';
+
+      res.clearCookie('token', {
+        httpOnly: true,
+        secure: isProduction,
+        sameSite: 'lax',
+        path: '/',
+      });
+
+      return res.status(200).json({ message: 'Logout realizado com sucesso.' });
+    } catch (error) {
+      console.error(error);
+      return res.status(500).json({ message: 'Erro interno ao realizar logout.' });
+    }
   }
 
   async forgotPassword(req: Request, res: Response): Promise<Response> {
@@ -497,7 +534,7 @@ export class AuthController {
           nome: nomeLimpo,
           sobrenome: sobrenomeLimpo,
           telefone: cleanTelefone || undefined,
-          dataNascimento: dataNascimento ? new Date(dataNascimento) : null,
+          dataNascimento: parseDataNascimento(dataNascimento),
           sexo: cleanText(sexo) || null,
           receberNovidades: Boolean(receberNovidades),
         },

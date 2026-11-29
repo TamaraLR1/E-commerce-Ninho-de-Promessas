@@ -4,6 +4,7 @@ import styles from './AdminDashboard.module.css';
 import { BarChart, Bar, LineChart, Line, PieChart, Pie, Cell, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { CupomManager } from './cupons/CupomManager';
 import { RelatorioVendas } from './components/relatorios/RelatorioVendas';
+import { triggerAdminSessionExpired } from '../../App';
 
 const NCM_PADRAO = '61112000';
 
@@ -255,6 +256,27 @@ interface DashboardData {
   }>;
 }
 
+class AdminSessionExpiredError extends Error {
+  constructor() {
+    super('Sessão administrativa expirada.');
+    this.name = 'AdminSessionExpiredError';
+  }
+}
+
+async function adminFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const response = await fetch(input, {
+    ...init,
+    credentials: 'include',
+  });
+
+  if (response.status === 401) {
+    triggerAdminSessionExpired();
+    throw new AdminSessionExpiredError();
+  }
+
+  return response;
+}
+
 export const AdminDashboard: React.FC = () => {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<
@@ -491,24 +513,26 @@ export const AdminDashboard: React.FC = () => {
 
   const carregarPerfilAdmin = async () => {
     try {
-      const response = await fetch(`${API_URL}/admin/me`, { credentials: 'include' });
+      const response = await adminFetch(`${API_URL}/admin/me`);
       if (response.ok) {
         const data = await response.json();
         setAdminUser(data);
       }
     } catch (err) {
+      if (err instanceof AdminSessionExpiredError) return;
       console.error('Erro ao carregar perfil do admin', err);
     }
   };
 
   const carregarLogsAtividade = async () => {
     try {
-      const response = await fetch(`${API_URL}/admin/logs`, { credentials: 'include' });
+      const response = await adminFetch(`${API_URL}/admin/logs`);
       if (response.ok) {
         const data = await response.json();
         setLogsList(data);
       }
     } catch (err) {
+      if (err instanceof AdminSessionExpiredError) return;
       console.error('Erro ao carregar logs de atividade', err);
     }
   };
@@ -516,7 +540,7 @@ export const AdminDashboard: React.FC = () => {
   const carregarPedidos = async () => {
     setPedidosLoading(true);
     try {
-      const response = await fetch(`${API_URL}/pedidos`, { credentials: 'include' });
+      const response = await adminFetch(`${API_URL}/pedidos`);
       if (response.ok) {
         const data = await response.json();
         setPedidosList(data);
@@ -526,6 +550,7 @@ export const AdminDashboard: React.FC = () => {
         }
       }
     } catch (err) {
+      if (err instanceof AdminSessionExpiredError) return;
       console.error('Erro ao carregar lista de pedidos', err);
     } finally {
       setPedidosLoading(false);
@@ -565,10 +590,9 @@ export const AdminDashboard: React.FC = () => {
 
     try {
       setEmitindoLote(true);
-      const response = await fetch(`${API_URL}/bling/pedidos/emitir-lote`, {
+      const response = await adminFetch(`${API_URL}/bling/pedidos/emitir-lote`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify({ pedidoIds: pedidosSelecionados }),
       });
 
@@ -594,6 +618,7 @@ export const AdminDashboard: React.FC = () => {
       );
       setPedidosSelecionados([]);
     } catch (err: any) {
+      if (err instanceof AdminSessionExpiredError) return;
       alert(err.message || 'Erro ao enfileirar emissão em lote.');
     } finally {
       setEmitindoLote(false);
@@ -623,10 +648,9 @@ export const AdminDashboard: React.FC = () => {
   const handleEmitirNfePedido = async (pedidoId: string) => {
     try {
       setEmitindoNfeId(pedidoId);
-      const response = await fetch(`${API_URL}/bling/pedidos/${pedidoId}/emitir`, {
+      const response = await adminFetch(`${API_URL}/bling/pedidos/${pedidoId}/emitir`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
       });
 
       const data = await response.json();
@@ -645,6 +669,7 @@ export const AdminDashboard: React.FC = () => {
 
       alert(data?.message || 'Pedido adicionado à fila de emissão de NF-e.');
     } catch (err: any) {
+      if (err instanceof AdminSessionExpiredError) return;
       alert(err.message || 'Erro ao emitir NF-e.');
     } finally {
       setEmitindoNfeId(null);
@@ -654,9 +679,7 @@ export const AdminDashboard: React.FC = () => {
   const handleSincronizarNfePedido = async (pedidoId: string) => {
     try {
       setSincronizandoNfeId(pedidoId);
-      const response = await fetch(`${API_URL}/bling/pedidos/${pedidoId}/status`, {
-        credentials: 'include',
-      });
+      const response = await adminFetch(`${API_URL}/bling/pedidos/${pedidoId}/status`);
 
       const data = await response.json();
       if (!response.ok) {
@@ -671,6 +694,7 @@ export const AdminDashboard: React.FC = () => {
         await carregarPedidos();
       }
     } catch (err: any) {
+      if (err instanceof AdminSessionExpiredError) return;
       alert(err.message || 'Erro ao sincronizar NF-e.');
     } finally {
       setSincronizandoNfeId(null);
@@ -679,10 +703,9 @@ export const AdminDashboard: React.FC = () => {
 
   const handleUpdateStatusPedido = async (pedidoId: string, novoStatus: Pedido['status']) => {
     try {
-      const response = await fetch(`${API_URL}/pedidos/${pedidoId}/status`, {
+      const response = await adminFetch(`${API_URL}/pedidos/${pedidoId}/status`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify({ status: novoStatus }),
       });
 
@@ -704,6 +727,7 @@ export const AdminDashboard: React.FC = () => {
 
       alert('Status do pedido atualizado com sucesso!');
     } catch (err: any) {
+      if (err instanceof AdminSessionExpiredError) return;
       alert(err.message || 'Erro ao conectar com o servidor.');
     }
   };
@@ -715,7 +739,7 @@ export const AdminDashboard: React.FC = () => {
         credentials: 'include',
       });
 
-      if (response.ok) {
+      if (response.ok || response.status === 401) {
         localStorage.removeItem('@EcommerceAdmin:logged');
         window.location.href = '/';
       } else {
@@ -729,12 +753,13 @@ export const AdminDashboard: React.FC = () => {
   const carregarDashboard = async () => {
     setDashboardLoading(true);
     try {
-      const response = await fetch(`${API_URL}/estoque/dashboard`, { credentials: 'include' });
+      const response = await adminFetch(`${API_URL}/estoque/dashboard`);
       if (response.ok) {
         const data = await response.json();
         setDashboardData(data);
       }
     } catch (err) {
+      if (err instanceof AdminSessionExpiredError) return;
       console.error('Erro ao carregar dados do dashboard', err);
     } finally {
       setDashboardLoading(false);
@@ -743,7 +768,7 @@ export const AdminDashboard: React.FC = () => {
 
   const carregarCategorias = async () => {
     try {
-      const response = await fetch(`${API_URL}/categorias`, { credentials: 'include' });
+      const response = await adminFetch(`${API_URL}/categorias`);
       if (response.ok) {
         const data = await response.json();
         setCategoriasList(data);
@@ -753,50 +778,54 @@ export const AdminDashboard: React.FC = () => {
         }
       }
     } catch (err) {
+      if (err instanceof AdminSessionExpiredError) return;
       console.error('Erro ao carregar categorias', err);
     }
   };
 
   const carregarTamanhos = async () => {
     try {
-      const response = await fetch(`${API_URL}/tamanhos`, { credentials: 'include' });
+      const response = await adminFetch(`${API_URL}/tamanhos`);
       if (response.ok) {
         const data = await response.json();
         data.sort((a: Tamanho, b: Tamanho) => (a.ordem ?? 0) - (b.ordem ?? 0));
         setTamanhosList(data);
       }
     } catch (err) {
+      if (err instanceof AdminSessionExpiredError) return;
       console.error('Erro ao carregar tamanhos', err);
     }
   };
 
   const carregarCores = async () => {
     try {
-      const response = await fetch(`${API_URL}/cores`, { credentials: 'include' });
+      const response = await adminFetch(`${API_URL}/cores`);
       if (response.ok) {
         const data = await response.json();
         setCoresList(data);
       }
     } catch (err) {
+      if (err instanceof AdminSessionExpiredError) return;
       console.error('Erro ao carregar cores', err);
     }
   };
 
   const carregarMotivosEstoque = async () => {
     try {
-      const response = await fetch(`${API_URL}/motivos-estoque`, { credentials: 'include' });
+      const response = await adminFetch(`${API_URL}/motivos-estoque`);
       if (response.ok) {
         const data = await response.json();
         setMotivosEstoqueList(data);
       }
     } catch (err) {
+      if (err instanceof AdminSessionExpiredError) return;
       console.error('Erro ao carregar motivos de estoque', err);
     }
   };
 
   const carregarProdutos = async () => {
     try {
-      const response = await fetch(`${API_URL}/produtos`, { credentials: 'include' });
+      const response = await adminFetch(`${API_URL}/produtos`);
       if (response.ok) {
         const data = await response.json();
         const formattedProducts: ProductMaster[] = data.map((p: any) => {
@@ -844,13 +873,14 @@ export const AdminDashboard: React.FC = () => {
         setProducts(formattedProducts);
       }
     } catch (err) {
+      if (err instanceof AdminSessionExpiredError) return;
       console.error('Erro ao carregar produtos', err);
     }
   };
 
   const carregarMovimentacoes = async () => {
     try {
-      const response = await fetch(`${API_URL}/movimentacoes`, { credentials: 'include' });
+      const response = await adminFetch(`${API_URL}/movimentacoes`);
       if (response.ok) {
         const data = await response.json();
         const formattedMovements: StockMovement[] = data.map((m: any) => ({
@@ -867,6 +897,7 @@ export const AdminDashboard: React.FC = () => {
         setMovements(formattedMovements);
       }
     } catch (err) {
+      if (err instanceof AdminSessionExpiredError) return;
       console.error('Erro ao carregar movimentações', err);
     }
   };
@@ -893,10 +924,9 @@ export const AdminDashboard: React.FC = () => {
       const url = editingCategoriaId ? `${API_URL}/categorias/${editingCategoriaId}` : `${API_URL}/categorias`;
       const method = editingCategoriaId ? 'PUT' : 'POST';
 
-      const response = await fetch(url, {
+      const response = await adminFetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify({ nome: novaCategoriaNome, slug }),
       });
 
@@ -908,6 +938,7 @@ export const AdminDashboard: React.FC = () => {
       carregarCategorias();
       alert(editingCategoriaId ? 'Categoria atualizada com sucesso!' : 'Categoria cadastrada com sucesso!');
     } catch (err: any) {
+      if (err instanceof AdminSessionExpiredError) return;
       setCategoriaError(err.message || 'Erro ao conectar com o servidor.');
     } finally {
       setCategoriaLoading(false);
@@ -929,9 +960,8 @@ export const AdminDashboard: React.FC = () => {
         if (!window.confirm(`Esta categoria não possui vínculos com produtos. Deseja excluí-la permanentemente do banco de dados?`)) return;
 
         try {
-          const response = await fetch(`${API_URL}/categorias/${cat.id}/inativar`, {
+          const response = await adminFetch(`${API_URL}/categorias/${cat.id}/inativar`, {
             method: 'PATCH',
-            credentials: 'include',
           });
           const data = await response.json();
           if (!response.ok) throw new Error(data.message || 'Erro ao excluir a categoria.');
@@ -940,6 +970,7 @@ export const AdminDashboard: React.FC = () => {
           carregarCategorias();
           return;
         } catch (err: any) {
+          if (err instanceof AdminSessionExpiredError) return;
           alert(err.message || 'Erro ao conectar com o servidor.');
           return;
         }
@@ -952,9 +983,8 @@ export const AdminDashboard: React.FC = () => {
 
     try {
       const endpoint = estaAtiva ? 'inativar' : 'ativar';
-      const response = await fetch(`${API_URL}/categorias/${cat.id}/${endpoint}`, {
+      const response = await adminFetch(`${API_URL}/categorias/${cat.id}/${endpoint}`, {
         method: 'PATCH',
-        credentials: 'include',
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || `Erro ao ${acaoTexto} a categoria.`);
@@ -962,6 +992,7 @@ export const AdminDashboard: React.FC = () => {
       alert(data.message || `Categoria ${acaoTexto === 'desativar' ? 'desativada' : 'ativada'} com sucesso!`);
       carregarCategorias();
     } catch (err: any) {
+      if (err instanceof AdminSessionExpiredError) return;
       alert(err.message || 'Erro ao conectar com o servidor.');
     }
   };
@@ -978,10 +1009,9 @@ export const AdminDashboard: React.FC = () => {
       const url = editingTamanhoId ? `${API_URL}/tamanhos/${editingTamanhoId}` : `${API_URL}/tamanhos`;
       const method = editingTamanhoId ? 'PUT' : 'POST';
 
-      const response = await fetch(url, {
+      const response = await adminFetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify({
           nome: novoTamanhoNome,
           slug,
@@ -998,6 +1028,7 @@ export const AdminDashboard: React.FC = () => {
       carregarTamanhos();
       alert(editingTamanhoId ? 'Tamanho atualizado com sucesso!' : 'Tamanho cadastrado com sucesso!');
     } catch (err: any) {
+      if (err instanceof AdminSessionExpiredError) return;
       setTamanhoError(err.message || 'Erro ao conectar com o servidor.');
     } finally {
       setTamanhoLoading(false);
@@ -1025,9 +1056,8 @@ export const AdminDashboard: React.FC = () => {
         if (!window.confirm(`Este tamanho não possui vínculos com produtos. Deseja excluí-lo permanentemente do banco de dados?`)) return;
 
         try {
-          const response = await fetch(`${API_URL}/tamanhos/${id}/inativar`, {
+          const response = await adminFetch(`${API_URL}/tamanhos/${id}/inativar`, {
             method: 'PATCH',
-            credentials: 'include',
           });
           const data = await response.json();
           if (!response.ok) throw new Error(data.message || 'Erro ao excluir o tamanho.');
@@ -1039,6 +1069,7 @@ export const AdminDashboard: React.FC = () => {
           ]);
           return;
         } catch (err: any) {
+          if (err instanceof AdminSessionExpiredError) return;
           alert(err.message || 'Erro ao conectar com o servidor.');
           return;
         }
@@ -1051,9 +1082,8 @@ export const AdminDashboard: React.FC = () => {
 
     try {
       const endpoint = estaAtivo ? 'inativar' : 'ativar';
-      const response = await fetch(`${API_URL}/tamanhos/${id}/${endpoint}`, {
+      const response = await adminFetch(`${API_URL}/tamanhos/${id}/${endpoint}`, {
         method: 'PATCH',
-        credentials: 'include',
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || `Erro ao ${acaoTexto} o tamanho.`);
@@ -1065,6 +1095,7 @@ export const AdminDashboard: React.FC = () => {
         carregarProdutos()
       ]);
     } catch (err: any) {
+      if (err instanceof AdminSessionExpiredError) return;
       alert(err.message || 'Erro ao conectar com o servidor.');
     }
   };
@@ -1081,10 +1112,9 @@ export const AdminDashboard: React.FC = () => {
       const url = editingCorId ? `${API_URL}/cores/${editingCorId}` : `${API_URL}/cores`;
       const method = editingCorId ? 'PUT' : 'POST';
 
-      const response = await fetch(url, {
+      const response = await adminFetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify({ nome: novaCorNome, slug, hex: novaCorHex }),
       });
 
@@ -1097,6 +1127,7 @@ export const AdminDashboard: React.FC = () => {
       carregarCores();
       alert(editingCorId ? 'Cor atualizada com sucesso!' : 'Cor cadastrada com sucesso!');
     } catch (err: any) {
+      if (err instanceof AdminSessionExpiredError) return;
       setCorError(err.message || 'Erro ao conectar com o servidor.');
     } finally {
       setCorLoading(false);
@@ -1124,9 +1155,8 @@ export const AdminDashboard: React.FC = () => {
         if (!window.confirm(`Esta cor não possui vínculos com produtos. Deseja excluí-la permanentemente do banco de dados?`)) return;
 
         try {
-          const response = await fetch(`${API_URL}/cores/${id}/inativar`, {
+          const response = await adminFetch(`${API_URL}/cores/${id}/inativar`, {
             method: 'PATCH',
-            credentials: 'include',
           });
           const data = await response.json();
           if (!response.ok) throw new Error(data.message || 'Erro ao excluir a cor.');
@@ -1138,6 +1168,7 @@ export const AdminDashboard: React.FC = () => {
           ]);
           return;
         } catch (err: any) {
+          if (err instanceof AdminSessionExpiredError) return;
           alert(err.message || 'Erro ao conectar com o servidor.');
           return;
         }
@@ -1150,9 +1181,8 @@ export const AdminDashboard: React.FC = () => {
 
     try {
       const endpoint = estaAtivo ? 'inativar' : 'ativar';
-      const response = await fetch(`${API_URL}/cores/${id}/${endpoint}`, {
+      const response = await adminFetch(`${API_URL}/cores/${id}/${endpoint}`, {
         method: 'PATCH',
-        credentials: 'include',
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || `Erro ao ${acaoTexto} a cor.`);
@@ -1164,6 +1194,7 @@ export const AdminDashboard: React.FC = () => {
         carregarProdutos()
       ]);
     } catch (err: any) {
+      if (err instanceof AdminSessionExpiredError) return;
       alert(err.message || 'Erro ao conectar com o servidor.');
     }
   };
@@ -1180,10 +1211,9 @@ export const AdminDashboard: React.FC = () => {
       const url = editingMotivoId ? `${API_URL}/motivos-estoque/${editingMotivoId}` : `${API_URL}/motivos-estoque`;
       const method = editingMotivoId ? 'PUT' : 'POST';
 
-      const response = await fetch(url, {
+      const response = await adminFetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify({ nome: novoMotivoNome, tipo: novoMotivoTipo }),
       });
 
@@ -1197,6 +1227,7 @@ export const AdminDashboard: React.FC = () => {
 
       alert(isEditing ? 'Motivo atualizado com sucesso!' : 'Motivo cadastrado com sucesso!');
     } catch (err: any) {
+      if (err instanceof AdminSessionExpiredError) return;
       setMotivoError(err.message || 'Erro ao conectar com o servidor.');
     } finally {
       setMotivoLoading(false);
@@ -1222,9 +1253,8 @@ export const AdminDashboard: React.FC = () => {
         if (!window.confirm(`Este motivo de estoque não possui vínculos. Deseja excluí-lo permanentemente do banco de dados?`)) return;
 
         try {
-          const response = await fetch(`${API_URL}/motivos-estoque/${id}/inativar`, {
+          const response = await adminFetch(`${API_URL}/motivos-estoque/${id}/inativar`, {
             method: 'PATCH',
-            credentials: 'include',
           });
           const data = await response.json();
           if (!response.ok) throw new Error(data.message || 'Erro ao excluir o motivo de estoque.');
@@ -1233,6 +1263,7 @@ export const AdminDashboard: React.FC = () => {
           carregarMotivosEstoque();
           return;
         } catch (err: any) {
+          if (err instanceof AdminSessionExpiredError) return;
           alert(err.message || 'Erro ao conectar com o servidor.');
           return;
         }
@@ -1244,9 +1275,8 @@ export const AdminDashboard: React.FC = () => {
     if (!window.confirm(`Tem certeza que deseja ${acaoTexto} este motivo de estoque?`)) return;
 
     try {
-      const response = await fetch(`${API_URL}/motivos-estoque/${id}/inativar`, {
+      const response = await adminFetch(`${API_URL}/motivos-estoque/${id}/inativar`, {
         method: 'PATCH',
-        credentials: 'include',
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || 'Erro ao alterar o status do motivo.');
@@ -1254,6 +1284,7 @@ export const AdminDashboard: React.FC = () => {
       alert(data.message || 'Status do motivo alterado com sucesso!');
       carregarMotivosEstoque();
     } catch (err: any) {
+      if (err instanceof AdminSessionExpiredError) return;
       alert(err.message || 'Erro ao conectar com o servidor.');
     }
   };
@@ -1630,10 +1661,9 @@ export const AdminDashboard: React.FC = () => {
       const url = editingProductId ? `${API_URL}/produtos/${editingProductId}` : `${API_URL}/produtos`;
       const method = editingProductId ? 'PUT' : 'POST';
 
-      const response = await fetch(url, {
+      const response = await adminFetch(url, {
         method: method,
         body: formData,
-        credentials: 'include',
       });
 
       const data = await response.json();
@@ -1645,6 +1675,7 @@ export const AdminDashboard: React.FC = () => {
       carregarProdutos();
       setActiveTab('lista');
     } catch (err: any) {
+      if (err instanceof AdminSessionExpiredError) return;
       alert(err.message || 'Erro ao conectar com o servidor.');
     }
   };
@@ -1790,9 +1821,8 @@ export const AdminDashboard: React.FC = () => {
     if (!confirmacao) return;
 
     try {
-      const response = await fetch(`${API_URL}/produtos/${productId}`, {
+      const response = await adminFetch(`${API_URL}/produtos/${productId}`, {
         method: 'DELETE',
-        credentials: 'include',
       });
 
       const data = await response.json();
@@ -1801,6 +1831,7 @@ export const AdminDashboard: React.FC = () => {
       alert('Operação realizada com sucesso!');
       carregarProdutos();
     } catch (err: any) {
+      if (err instanceof AdminSessionExpiredError) return;
       alert(err.message || 'Erro ao conectar com o servidor.');
     }
   };
@@ -2811,10 +2842,9 @@ export const AdminDashboard: React.FC = () => {
                                   const novoCodigo = input?.value || '';
 
                                   try {
-                                    const response = await fetch(`${API_URL}/pedidos/${selectedOrderDetails.id}/rastreio`, {
+                                    const response = await adminFetch(`${API_URL}/pedidos/${selectedOrderDetails.id}/rastreio`, {
                                       method: 'PATCH',
                                       headers: { 'Content-Type': 'application/json' },
-                                      credentials: 'include',
                                       body: JSON.stringify({ codigoRastreio: novoCodigo, rastreioCodigo: novoCodigo })
                                     });
 
@@ -2832,6 +2862,7 @@ export const AdminDashboard: React.FC = () => {
 
                                     carregarPedidos();
                                   } catch (err: any) {
+                                    if (err instanceof AdminSessionExpiredError) return;
                                     alert(err.message || 'Erro ao conectar com o servidor.');
                                   }
                                 }}
@@ -3776,10 +3807,9 @@ export const AdminDashboard: React.FC = () => {
                 if (!matchedProductForOffer || !promoValue) return;
 
                 try {
-                  const response = await fetch(`${API_URL}/produtos/${matchedProductForOffer.id}/oferta`, {
+                  const response = await adminFetch(`${API_URL}/produtos/${matchedProductForOffer.id}/oferta`, {
                     method: 'PATCH',
                     headers: { 'Content-Type': 'application/json' },
-                    credentials: 'include',
                     body: JSON.stringify({
                       discountType,
                       promoValue: Number(promoValue)
@@ -3797,6 +3827,7 @@ export const AdminDashboard: React.FC = () => {
                   carregarProdutos();
                   setActiveTab('lista');
                 } catch (err: any) {
+                  if (err instanceof AdminSessionExpiredError) return;
                   alert(err.message || 'Erro ao conectar com o servidor.');
                 }
               }} className={styles.form}>
@@ -4015,10 +4046,9 @@ export const AdminDashboard: React.FC = () => {
                                 setProducts(products.map(p => p.id === prod.id ? { ...p, isVisible: novoStatus } : p));
 
                                 try {
-                                  const response = await fetch(`${API_URL}/produtos/${prod.id}/visibilidade`, {
+                                  const response = await adminFetch(`${API_URL}/produtos/${prod.id}/visibilidade`, {
                                     method: 'PATCH',
                                     headers: { 'Content-Type': 'application/json' },
-                                    credentials: 'include',
                                     body: JSON.stringify({ isVisible: novoStatus })
                                   });
 
@@ -4027,6 +4057,7 @@ export const AdminDashboard: React.FC = () => {
                                     throw new Error(data.message || 'Erro ao atualizar a visibilidade.');
                                   }
                                 } catch (err: any) {
+                                  if (err instanceof AdminSessionExpiredError) return;
                                   alert(err.message || 'Erro ao conectar com o servidor.');
                                   carregarProdutos();
                                 }
@@ -4060,9 +4091,8 @@ export const AdminDashboard: React.FC = () => {
 
                                 if (estaInativo) {
                                   try {
-                                    const response = await fetch(`${API_URL}/produtos/${prod.id}/reativar`, {
+                                    const response = await adminFetch(`${API_URL}/produtos/${prod.id}/reativar`, {
                                       method: 'PATCH',
-                                      credentials: 'include',
                                     });
                                     const data = await response.json();
                                     if (!response.ok) throw new Error(data.message || 'Erro ao reativar o produto.');
@@ -4070,6 +4100,7 @@ export const AdminDashboard: React.FC = () => {
                                     alert('Produto reativado com sucesso!');
                                     carregarProdutos();
                                   } catch (err: any) {
+                                    if (err instanceof AdminSessionExpiredError) return;
                                     alert(err.message || 'Erro ao conectar com o servidor.');
                                   }
                                 } else {
@@ -4588,10 +4619,9 @@ export const AdminDashboard: React.FC = () => {
                                             try {
                                               setLoadingMovimentacao(prev => ({ ...prev, [mapKey]: true }));
 
-                                              const response = await fetch(`${API_URL}/movimentacoes`, {
+                                              const response = await adminFetch(`${API_URL}/movimentacoes`, {
                                                 method: 'POST',
                                                 headers: { 'Content-Type': 'application/json' },
-                                                credentials: 'include',
                                                 body: JSON.stringify({
                                                   produtoId: prod.id,
                                                   corNome: colorItem.colorName,
@@ -4618,6 +4648,7 @@ export const AdminDashboard: React.FC = () => {
                                                 [currentMotivoIdKey]: ''
                                               }));
                                             } catch (err: any) {
+                                              if (err instanceof AdminSessionExpiredError) return;
                                               alert(err.message || 'Erro ao conectar com o servidor.');
                                             } finally {
                                               setLoadingMovimentacao(prev => ({ ...prev, [mapKey]: false }));

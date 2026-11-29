@@ -3,15 +3,18 @@ import { prisma } from '../lib/prisma';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 
-const JWT_ADMIN_SECRET = process.env.JWT_SECRET_ADMIN as string;
-
 export class AdminAuthController {
   async login(req: Request, res: Response) {
-    const { email, senha } = req.body;
-
     try {
+      const emailLimpo = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+      const senha = typeof req.body?.senha === 'string' ? req.body.senha : '';
+
+      if (!emailLimpo || !senha) {
+        return res.status(400).json({ message: 'E-mail e senha são obrigatórios.' });
+      }
+
       const admin = await prisma.admin.findUnique({
-        where: { email },
+        where: { email: emailLimpo },
       });
 
       if (!admin) {
@@ -24,10 +27,16 @@ export class AdminAuthController {
         return res.status(401).json({ message: 'E-mail ou senha inválidos.' });
       }
 
+      const secret = process.env.JWT_SECRET_ADMIN;
+      if (!secret) {
+        console.error('JWT_SECRET_ADMIN não configurado no ambiente.');
+        return res.status(500).json({ message: 'Erro de configuração de autenticação.' });
+      }
+
       // Gera o token JWT com validade de 1 dia
       const token = jwt.sign(
         { adminId: admin.id, email: admin.email },
-        JWT_ADMIN_SECRET,
+        secret,
         { expiresIn: '1d' }
       );
 
@@ -38,6 +47,7 @@ export class AdminAuthController {
         httpOnly: true,
         secure: isProduction, // true em produção (HTTPS)
         sameSite: 'lax',      // 'lax' é essencial para permitir o envio do cookie entre subdomínios
+        path: '/',
         maxAge: oneDayInMs,
       });
 
@@ -52,11 +62,13 @@ export class AdminAuthController {
 
   async logout(req: Request, res: Response) {
     try {
+      const isProduction = process.env.NODE_ENV === 'production';
       // Limpa o cookie de autenticação definindo opções idênticas às usadas na criação (exceto o valor)
       res.clearCookie('admin_token', {
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'strict',
+        secure: isProduction,
+        sameSite: 'lax',
+        path: '/',
       });
 
       return res.status(200).json({ message: 'Logout realizado com sucesso.' });
@@ -69,7 +81,11 @@ export class AdminAuthController {
   async obterPerfil(req: Request, res: Response) {
     try {
       // Captura o ID do admin que foi injetado pelo middleware de autenticação
-      const rawAdminId = (req as any).admin?.id || (req as any).admin?.adminId || (req as any).user?.id || (req as any).user?.adminId;
+      const rawAdminId =
+        (req as any).admin?.id ||
+        (req as any).admin?.adminId ||
+        (req as any).user?.id ||
+        (req as any).user?.adminId;
       const adminId = rawAdminId ? Number(rawAdminId) : null;
 
       if (!adminId) {
@@ -78,7 +94,7 @@ export class AdminAuthController {
 
       const admin = await prisma.admin.findUnique({
         where: { id: adminId },
-        select: { id: true, nome: true, email: true } // Traz apenas os dados seguros necessários
+        select: { id: true, nome: true, email: true }, // Traz apenas os dados seguros necessários
       });
 
       if (!admin) {
@@ -97,7 +113,7 @@ export class AdminAuthController {
       const logs = await prisma.logAtividade.findMany({
         orderBy: { data: 'desc' },
         take: 50,
-        include: { admin: { select: { nome: true } } }
+        include: { admin: { select: { nome: true } } },
       });
       return res.status(200).json(logs);
     } catch (error) {

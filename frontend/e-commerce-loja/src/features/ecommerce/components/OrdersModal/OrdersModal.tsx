@@ -92,7 +92,6 @@ interface Pedido {
   createdAt?: string;
   dataCriacao?: string;
 
-  // Dados da NF-e / Bling
   blingNfeId?: string | number | null;
   nfeNumero?: string | null;
   nfeSerie?: string | null;
@@ -201,6 +200,15 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({ isOpen, onClose, apiUr
     });
   }, [baseSocketUrl]);
 
+  const redirectToLoginOnExpired = useCallback(() => {
+    localStorage.removeItem('pedidoParaRefazerId');
+    setPedidoRefazendo(null);
+    onClose();
+    if (window.location.pathname !== '/login') {
+      window.location.replace('/login');
+    }
+  }, [onClose]);
+
   const carregarMeusPedidos = useCallback(async () => {
     setLoading(true);
     try {
@@ -212,12 +220,16 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({ isOpen, onClose, apiUr
         }));
         setPedidos(normalizados);
       }
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.response?.status === 401) {
+        redirectToLoginOnExpired();
+        return;
+      }
       console.error('Erro ao carregar histórico de pedidos', err);
     } finally {
       setLoading(false);
     }
-  }, [baseApiUrl]);
+  }, [baseApiUrl, redirectToLoginOnExpired]);
 
   useEffect(() => {
     if (isOpen) {
@@ -516,7 +528,6 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({ isOpen, onClose, apiUr
                       </div>
                     )}
 
-                    {/* NOTA FISCAL ELETRÔNICA (NF-e / DANFE) */}
                     {exibirBlocoNfe && (
                       <div
                         className={`${styles.nfeBox} ${nfeAutorizada ? styles.nfeBoxAuthorized : styles.nfeBoxPending}`}
@@ -632,7 +643,6 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({ isOpen, onClose, apiUr
                       </div>
                     )}
 
-                    {/* HISTÓRICO DE STATUS */}
                     {listaHistorico.length > 0 && (
                       <div className={styles.historyBox}>
                         <h4 className={styles.historyTitle}>

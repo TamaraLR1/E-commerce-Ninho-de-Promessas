@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import styles from './Perfil.module.css';
@@ -108,6 +108,26 @@ export const Perfil: React.FC = () => {
     estado: '',
   });
 
+  const handleSessionExpired = useCallback(() => {
+    navigate('/login', { replace: true });
+  }, [navigate]);
+
+  useEffect(() => {
+    const interceptorId = axios.interceptors.response.use(
+      (response) => response,
+      (error) => {
+        if (error?.response?.status === 401) {
+          handleSessionExpired();
+        }
+        return Promise.reject(error);
+      }
+    );
+
+    return () => {
+      axios.interceptors.response.eject(interceptorId);
+    };
+  }, [handleSessionExpired]);
+
   const anoAtual = new Date().getFullYear();
   const anos = Array.from({ length: 110 }, (_, i) => String(anoAtual - i));
 
@@ -118,9 +138,13 @@ export const Perfil: React.FC = () => {
   };
 
   useEffect(() => {
+    let isMounted = true;
+
     const fetchPerfil = async () => {
       try {
         const response = await axios.get<any>(`${API_URL}/perfil`);
+        if (!isMounted) return;
+
         if (response.data && response.data.user) {
           const u = response.data.user;
           const dataNascStr = u.dataNascimento ? String(u.dataNascimento).substring(0, 10) : '';
@@ -165,15 +189,26 @@ export const Perfil: React.FC = () => {
             });
           }
         }
-      } catch (error) {
-        navigate('/login');
+      } catch (error: any) {
+        if (!isMounted) return;
+        if (error?.response?.status === 401) {
+          handleSessionExpired();
+          return;
+        }
+        navigate('/login', { replace: true });
       } finally {
-        setLoading(false);
+        if (isMounted) {
+          setLoading(false);
+        }
       }
     };
 
     fetchPerfil();
-  }, [navigate]);
+
+    return () => {
+      isMounted = false;
+    };
+  }, [navigate, handleSessionExpired]);
 
   const handleBirthChange = (part: 'dia' | 'mes' | 'ano', value: string) => {
     const nextParts = { ...birthParts, [part]: value };
@@ -274,6 +309,10 @@ export const Perfil: React.FC = () => {
       await axios.put(`${API_URL}/perfil`, formData);
       setMessage({ text: 'Dados pessoais atualizados com sucesso!', type: 'success' });
     } catch (error: any) {
+      if (error?.response?.status === 401) {
+        handleSessionExpired();
+        return;
+      }
       setMessage({
         text: error.response?.data?.error || 'Erro ao atualizar os dados. Tente novamente.',
         type: 'error',
@@ -308,6 +347,10 @@ export const Perfil: React.FC = () => {
         type: 'success',
       });
     } catch (error: any) {
+      if (error?.response?.status === 401) {
+        handleSessionExpired();
+        return;
+      }
       setEmpresaMessage({
         text: error.response?.data?.error || 'Erro ao salvar dados da empresa.',
         type: 'error',
@@ -323,7 +366,7 @@ export const Perfil: React.FC = () => {
     } catch (err) {
       console.error('Erro ao terminar sessão', err);
     } finally {
-      navigate('/');
+      navigate('/', { replace: true });
     }
   };
 
