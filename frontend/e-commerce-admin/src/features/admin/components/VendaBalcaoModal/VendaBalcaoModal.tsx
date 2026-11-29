@@ -13,6 +13,25 @@ const RAW_API_URL: string =
 const ASSETS_BASE_URL: string = RAW_API_URL.replace(/\/+$/, '').replace(/\/api$/, '');
 const DEFAULT_API_URL: string = `${ASSETS_BASE_URL}/api`;
 
+export type TipoEnderecoBanco = 'FISCAL' | 'ENTREGA' | 'AMBOS';
+
+export interface EnderecoBalcao {
+  id?: string | number;
+  tipo?: TipoEnderecoBanco | string;
+  principal?: boolean;
+  createdAt?: string;
+  cep?: string;
+  rua?: string;
+  logradouro?: string;
+  numero?: string;
+  complemento?: string | null;
+  bairro?: string;
+  cidade?: string;
+  estado?: string;
+  uf?: string;
+  codigoIbge?: string | null;
+}
+
 export interface ClienteBalcaoOpcao {
   id: number | string;
   nome?: string;
@@ -21,14 +40,14 @@ export interface ClienteBalcaoOpcao {
   telefone?: string;
   cpf?: string;
   ativo?: boolean;
-  enderecos?: any[];
-  endereco?: any;
+  enderecos?: EnderecoBalcao[];
+  endereco?: EnderecoBalcao | null;
   empresa?: {
     razaoSocial?: string;
     nomeFantasia?: string;
     cnpj?: string;
     enderecoFiscalId?: string | null;
-    enderecoFiscal?: any | null;
+    enderecoFiscal?: EnderecoBalcao | null;
   } | null;
 }
 
@@ -129,6 +148,68 @@ function formatarTelefone(valor: string): string {
   return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
 }
 
+function normalizarTipoEndereco(tipo?: string | null): TipoEnderecoBanco {
+  const upper = String(tipo || '').trim().toUpperCase();
+  if (upper === 'FISCAL') return 'FISCAL';
+  if (upper === 'ENTREGA') return 'ENTREGA';
+  return 'AMBOS';
+}
+
+function extrairEnderecosDoCliente(cliente?: ClienteBalcaoOpcao | null): EnderecoBalcao[] {
+  if (!cliente) return [];
+  const lista: EnderecoBalcao[] = [];
+
+  if (Array.isArray(cliente.enderecos)) {
+    lista.push(...cliente.enderecos);
+  }
+  if (cliente.empresa?.enderecoFiscal) {
+    lista.push({
+      tipo: normalizarTipoEndereco(cliente.empresa.enderecoFiscal.tipo) || 'FISCAL',
+      ...cliente.empresa.enderecoFiscal,
+    });
+  }
+  if (cliente.endereco) {
+    lista.push(cliente.endereco);
+  }
+
+  const unicos = new Map<string, EnderecoBalcao>();
+  lista.forEach((end, idx) => {
+    if (!end) return;
+    const rua = String(end.rua || end.logradouro || '').trim();
+    const cep = apenasDigitos(String(end.cep || ''));
+    const num = String(end.numero || '').trim();
+    if (!rua && !cep) return;
+    const tipoNorm = normalizarTipoEndereco(end.tipo);
+    const chave = end.id ? String(end.id) : `${tipoNorm}-${cep}-${rua}-${num}-${idx}`;
+    if (!unicos.has(chave)) {
+      unicos.set(chave, { ...end, tipo: tipoNorm });
+    }
+  });
+
+  return Array.from(unicos.values());
+}
+
+function formatarEnderecoResumo(end?: EnderecoBalcao | null): string {
+  if (!end) return '';
+  const rua = String(end.rua || end.logradouro || '').trim();
+  const numero = String(end.numero || '').trim();
+  const bairro = String(end.bairro || '').trim();
+  const cidade = String(end.cidade || '').trim();
+  const uf = String(end.estado || end.uf || '').trim().toUpperCase();
+  const cep = apenasDigitos(String(end.cep || ''));
+  const comp = String(end.complemento || '').trim();
+
+  const linhaRua = [rua, numero ? `nº ${numero}` : '', comp ? `(${comp})` : '']
+    .filter(Boolean)
+    .join(', ');
+  const linhaCidade = [bairro, cidade && uf ? `${cidade}/${uf}` : cidade || uf]
+    .filter(Boolean)
+    .join(' — ');
+  const cepFmt = cep.length === 8 ? `CEP ${formatarCep(cep)}` : '';
+
+  return [linhaRua, linhaCidade, cepFmt].filter(Boolean).join(' • ');
+}
+
 export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
   isOpen,
   onClose,
@@ -178,7 +259,8 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
   const [novoIndicadorIE, setNovoIndicadorIE] = useState<IndicadorIEBalcao>('NAO_CONTRIBUINTE');
   const [novaInscricaoEstadual, setNovaInscricaoEstadual] = useState('');
 
-  // Endereço Fiscal / Principal (NF-e -> tipo: 'FISCAL')
+  // Endereço do Cadastro (FISCAL | ENTREGA | AMBOS)
+  const [cadTipoEndereco, setCadTipoEndereco] = useState<TipoEnderecoBanco>('AMBOS');
   const [cadCep, setCadCep] = useState('');
   const [cadRua, setCadRua] = useState('');
   const [cadNumero, setCadNumero] = useState('');
@@ -206,7 +288,6 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
   const [retiradaNoBalcao, setRetiradaNoBalcao] = useState<boolean>(true);
   const [cadastrarEnderecoEntregaDiferente, setCadastrarEnderecoEntregaDiferente] =
     useState<boolean>(false);
-  const [exigirEnderecoParaPedido, setExigirEnderecoParaPedido] = useState<boolean>(false);
   const [valorFrete, setValorFrete] = useState<string>('0');
   const [servicoFrete, setServicoFrete] = useState<string>('Retirar na Loja');
   const [cepEntrega, setCepEntrega] = useState('');
@@ -218,6 +299,7 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
   const [ufEntrega, setUfEntrega] = useState('SC');
   const [ibgeEntrega, setIbgeEntrega] = useState('');
   const [buscandoCepEntrega, setBuscandoCepEntrega] = useState(false);
+  const [buscandoUltimoEntrega, setBuscandoUltimoEntrega] = useState(false);
 
   const [cotandoFrete, setCotandoFrete] = useState(false);
   const [erroFrete, setErroFrete] = useState<string | null>(null);
@@ -256,7 +338,7 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
   }, [produtos, produtoSelecionadoId]);
 
   useEffect(() => {
-    if (!isOpen || clientes.length > 0 || clientesExtras.length > 0) return;
+    if (!isOpen || (clientes.length > 0 && clientesExtras.length > 0)) return;
 
     let cancelado = false;
     const carregarClientesFallback = async () => {
@@ -299,10 +381,264 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
       mapa.set(String(c.id), c);
     }
     for (const c of clientesExtras) {
-      mapa.set(String(c.id), c);
+      const anterior = mapa.get(String(c.id));
+      mapa.set(String(c.id), anterior ? { ...anterior, ...c } : c);
     }
     return Array.from(mapa.values());
   }, [clientes, clientesExtras]);
+
+  const clienteSelecionado = useMemo(
+    () => todosClientes.find((c) => String(c.id) === String(clienteIdSelecionado)) || null,
+    [todosClientes, clienteIdSelecionado]
+  );
+
+  // Busca dados completos e endereços do cliente quando selecionado
+  useEffect(() => {
+    if (!isOpen || !clienteIdSelecionado || modoCliente !== 'EXISTENTE') return;
+
+    let cancelado = false;
+    const buscarEnderecosCliente = async () => {
+      try {
+        const rotas = [
+          `${resolvedApiUrl}/clientes/${clienteIdSelecionado}`,
+          `${resolvedApiUrl}/clientes/${clienteIdSelecionado}/enderecos`,
+          `${resolvedApiUrl}/enderecos/usuario/${clienteIdSelecionado}`,
+          `${resolvedApiUrl}/enderecos`,
+        ];
+
+        for (const rota of rotas) {
+          try {
+            const res = await axios.get(rota, axiosConfig);
+            const data: any = res.data;
+            const userObj = data?.cliente || data?.user || data?.data || null;
+
+            let listaEnderecos: EnderecoBalcao[] = Array.isArray(data?.enderecos)
+              ? data.enderecos
+              : Array.isArray(userObj?.enderecos)
+              ? userObj.enderecos
+              : Array.isArray(data)
+              ? data
+              : [];
+
+            if (rota.endsWith('/enderecos') && Array.isArray(listaEnderecos)) {
+              listaEnderecos = listaEnderecos.filter(
+                (item: any) =>
+                  String(item?.userId ?? item?.usuarioId ?? '') === String(clienteIdSelecionado)
+              );
+            }
+
+            if (!cancelado && (listaEnderecos.length > 0 || userObj?.empresa?.enderecoFiscal)) {
+              const combinados = [
+                ...listaEnderecos,
+                ...(userObj?.empresa?.enderecoFiscal
+                  ? [
+                      {
+                        tipo:
+                          normalizarTipoEndereco(userObj.empresa.enderecoFiscal.tipo) || 'FISCAL',
+                        ...userObj.empresa.enderecoFiscal,
+                      },
+                    ]
+                  : []),
+              ];
+              setClientesExtras((prev) => {
+                const existente =
+                  prev.find((item) => String(item.id) === String(clienteIdSelecionado)) ||
+                  clientes.find((item) => String(item.id) === String(clienteIdSelecionado));
+                if (!existente && !userObj) return prev;
+                const base: ClienteBalcaoOpcao = existente || {
+                  id: clienteIdSelecionado,
+                  ...(userObj || {}),
+                };
+                const atualizado: ClienteBalcaoOpcao = {
+                  ...base,
+                  ...(userObj || {}),
+                  enderecos: combinados,
+                  endereco: combinados[0] || base.endereco || null,
+                  empresa: userObj?.empresa
+                    ? { ...(base.empresa || {}), ...userObj.empresa }
+                    : base.empresa,
+                };
+                return [
+                  ...prev.filter((item) => String(item.id) !== String(clienteIdSelecionado)),
+                  atualizado,
+                ];
+              });
+              break;
+            }
+          } catch {
+            // tenta próxima rota
+          }
+        }
+      } catch {
+        // ignora
+      }
+    };
+
+    buscarEnderecosCliente();
+    return () => {
+      cancelado = true;
+    };
+  }, [isOpen, clienteIdSelecionado, modoCliente, resolvedApiUrl, axiosConfig, clientes]);
+
+  const enderecosClienteSelecionado = useMemo(
+    () => extrairEnderecosDoCliente(clienteSelecionado),
+    [clienteSelecionado]
+  );
+
+  // Endereço Fiscal do cliente: tipo 'FISCAL' ou 'AMBOS'
+  const enderecoFiscalCliente = useMemo(() => {
+    if (!clienteSelecionado) return null;
+    if (clienteSelecionado.empresa?.enderecoFiscal) {
+      return {
+        tipo: normalizarTipoEndereco(clienteSelecionado.empresa.enderecoFiscal.tipo) || 'FISCAL',
+        ...clienteSelecionado.empresa.enderecoFiscal,
+      };
+    }
+    return (
+      enderecosClienteSelecionado.find((e) => {
+        const t = normalizarTipoEndereco(e.tipo);
+        return t === 'FISCAL' || t === 'AMBOS';
+      }) || null
+    );
+  }, [clienteSelecionado, enderecosClienteSelecionado]);
+
+  // Último endereço de entrega do cliente: prioriza tipo 'ENTREGA', depois 'AMBOS'
+  const ultimoEnderecoEntregaCliente = useMemo(() => {
+    if (!clienteSelecionado) return null;
+    const entregas = enderecosClienteSelecionado.filter(
+      (e) => normalizarTipoEndereco(e.tipo) === 'ENTREGA'
+    );
+    if (entregas.length > 0) {
+      return entregas[entregas.length - 1];
+    }
+    const ambos = enderecosClienteSelecionado.filter(
+      (e) => normalizarTipoEndereco(e.tipo) === 'AMBOS'
+    );
+    return ambos.length > 0 ? ambos[ambos.length - 1] : null;
+  }, [clienteSelecionado, enderecosClienteSelecionado]);
+
+  const limparCamposEntrega = () => {
+    setCepEntrega('');
+    setRuaEntrega('');
+    setNumeroEntrega('');
+    setComplementoEntrega('');
+    setBairroEntrega('');
+    setCidadeEntrega('');
+    setUfEntrega('SC');
+    setIbgeEntrega('');
+    setOpcoesFrete([]);
+    setOpcaoFreteSelecionadaId('');
+    setErroFrete(null);
+  };
+
+  const preencherCamposEntregaComEndereco = (end?: EnderecoBalcao | null) => {
+    if (!end) {
+      limparCamposEntrega();
+      return;
+    }
+    setCepEntrega(formatarCep(String(end.cep || '')));
+    setRuaEntrega(String(end.rua || end.logradouro || ''));
+    setNumeroEntrega(String(end.numero || ''));
+    setComplementoEntrega(String(end.complemento || ''));
+    setBairroEntrega(String(end.bairro || ''));
+    setCidadeEntrega(String(end.cidade || ''));
+    setUfEntrega(String(end.estado || end.uf || 'SC').toUpperCase());
+    setIbgeEntrega(apenasDigitos(String(end.codigoIbge || '')));
+  };
+
+  // Quando o checkbox de cadastrar/informar endereço diferente para entrega é marcado,
+  // busca automaticamente o último endereço com tipo ENTREGA no banco e auto-preenche
+  useEffect(() => {
+    if (!cadastrarEnderecoEntregaDiferente) return;
+
+    let cancelado = false;
+    const carregarUltimoEnderecoEntrega = async () => {
+      if (modoCliente === 'EXISTENTE' && clienteIdSelecionado) {
+        setBuscandoUltimoEntrega(true);
+        try {
+          const rotas = [
+            `${resolvedApiUrl}/clientes/${clienteIdSelecionado}/enderecos?tipo=ENTREGA`,
+            `${resolvedApiUrl}/enderecos/usuario/${clienteIdSelecionado}?tipo=ENTREGA`,
+            `${resolvedApiUrl}/clientes/${clienteIdSelecionado}/enderecos`,
+            `${resolvedApiUrl}/enderecos/usuario/${clienteIdSelecionado}`,
+            `${resolvedApiUrl}/enderecos`,
+          ];
+
+          for (const rota of rotas) {
+            try {
+              const res = await axios.get(rota, axiosConfig);
+              const data: any = res.data;
+              let lista: EnderecoBalcao[] = Array.isArray(data?.enderecos)
+                ? data.enderecos
+                : Array.isArray(data?.endereco)
+                ? data.endereco
+                : Array.isArray(data)
+                ? data
+                : data?.id
+                ? [data]
+                : [];
+
+              if (rota.endsWith('/enderecos') && Array.isArray(lista)) {
+                lista = lista.filter(
+                  (item: any) =>
+                    String(item?.userId ?? item?.usuarioId ?? '') === String(clienteIdSelecionado)
+                );
+              }
+
+              const apenasEntrega = lista.filter(
+                (e) => normalizarTipoEndereco(e.tipo) === 'ENTREGA'
+              );
+              if (!cancelado && apenasEntrega.length > 0) {
+                preencherCamposEntregaComEndereco(apenasEntrega[apenasEntrega.length - 1]);
+                return;
+              }
+            } catch {
+              // tenta próxima rota
+            }
+          }
+        } finally {
+          if (!cancelado) setBuscandoUltimoEntrega(false);
+        }
+      }
+
+      if (!cancelado) {
+        if (ultimoEnderecoEntregaCliente) {
+          preencherCamposEntregaComEndereco(ultimoEnderecoEntregaCliente);
+        } else if (modoCliente === 'NOVO' && apenasDigitos(cadCep).length === 8) {
+          setCepEntrega(formatarCep(cadCep));
+          setRuaEntrega(cadRua);
+          setNumeroEntrega(cadNumero);
+          setComplementoEntrega(cadComplemento);
+          setBairroEntrega(cadBairro);
+          setCidadeEntrega(cadCidade);
+          setUfEntrega(cadEstado.toUpperCase());
+          setIbgeEntrega(apenasDigitos(cadCodigoIbge));
+        } else {
+          limparCamposEntrega();
+        }
+      }
+    };
+
+    carregarUltimoEnderecoEntrega();
+    return () => {
+      cancelado = true;
+    };
+  }, [
+    cadastrarEnderecoEntregaDiferente,
+    modoCliente,
+    clienteIdSelecionado,
+    resolvedApiUrl,
+    axiosConfig,
+    ultimoEnderecoEntregaCliente,
+    cadCep,
+    cadRua,
+    cadNumero,
+    cadComplemento,
+    cadBairro,
+    cadCidade,
+    cadEstado,
+    cadCodigoIbge,
+  ]);
 
   const consultarViaCep = async (cepLimpo: string, destino: 'CADASTRO' | 'ENTREGA') => {
     if (cepLimpo.length !== 8) return;
@@ -452,29 +788,6 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
       setClienteIdSelecionado(String(correspondencias[0].id));
     }
   };
-
-  const clienteSelecionado = useMemo(
-    () => todosClientes.find((c) => String(c.id) === String(clienteIdSelecionado)) || null,
-    [todosClientes, clienteIdSelecionado]
-  );
-
-  const clienteSelecionadoTemEndereco = useMemo(() => {
-    if (!clienteSelecionado) return true;
-    const lista = Array.isArray(clienteSelecionado.enderecos)
-      ? clienteSelecionado.enderecos
-      : clienteSelecionado.endereco
-      ? [clienteSelecionado.endereco]
-      : clienteSelecionado.empresa?.enderecoFiscal
-      ? [clienteSelecionado.empresa.enderecoFiscal]
-      : [];
-    return lista.length > 0;
-  }, [clienteSelecionado]);
-
-  useEffect(() => {
-    if (modoCliente === 'EXISTENTE' && clienteSelecionado && !clienteSelecionadoTemEndereco) {
-      setExigirEnderecoParaPedido(true);
-    }
-  }, [modoCliente, clienteSelecionado, clienteSelecionadoTemEndereco]);
 
   const getPrecoEfetivoProduto = (prod: ProdutoBalcaoOpcao): number => {
     if (
@@ -639,16 +952,14 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
   const cepEfetivoEntrega = useMemo(() => {
     const cepEntDigits = apenasDigitos(cepEntrega);
     if (cepEntDigits.length === 8) return cepEntDigits;
+    const cepFiscalDigits = apenasDigitos(String(enderecoFiscalCliente?.cep || ''));
+    if (cepFiscalDigits.length === 8) return cepFiscalDigits;
     const cepCadDigits = apenasDigitos(cadCep);
-    if (
-      modoCliente === 'NOVO' &&
-      !cadastrarEnderecoEntregaDiferente &&
-      cepCadDigits.length === 8
-    ) {
+    if (modoCliente === 'NOVO' && cepCadDigits.length === 8) {
       return cepCadDigits;
     }
     return '';
-  }, [cepEntrega, cadCep, modoCliente, cadastrarEnderecoEntregaDiferente]);
+  }, [cepEntrega, enderecoFiscalCliente, cadCep, modoCliente]);
 
   const normalizarOpcoesFrete = (rawData: any): OpcaoFreteCotada[] => {
     const listaBruta = Array.isArray(rawData)
@@ -813,7 +1124,7 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
   };
 
   const montarEnderecoFiscalPayload = () => ({
-    tipo: 'FISCAL' as const,
+    tipo: cadTipoEndereco,
     cep: apenasDigitos(cadCep),
     rua: cadRua.trim(),
     numero: cadNumero.trim(),
@@ -825,7 +1136,7 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
   });
 
   const montarEnderecoEntregaPayload = () => ({
-    tipo: 'ENTREGA' as const,
+    tipo: 'ENTREGA' as TipoEnderecoBanco,
     cep: apenasDigitos(cepEntrega),
     rua: ruaEntrega.trim(),
     numero: numeroEntrega.trim() || 'S/N',
@@ -958,7 +1269,7 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
         `Cadastro de "${
           clienteNormalizado.empresa?.razaoSocial ||
           `${clienteNormalizado.nome || ''} ${clienteNormalizado.sobrenome || ''}`.trim()
-        }" salvo com endereço FISCAL!`
+        }" salvo com endereço ${cadTipoEndereco}!`
       );
     } catch (err: any) {
       setErroCadastroRapido(
@@ -992,13 +1303,7 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
       }
     }
 
-    const desejaEnderecoEntregaNaEtapa3 =
-      cadastrarEnderecoEntregaDiferente ||
-      (!retiradaNoBalcao && modoCliente === 'EXISTENTE') ||
-      exigirEnderecoParaPedido ||
-      (modoCliente === 'EXISTENTE' && !clienteSelecionadoTemEndereco);
-
-    if (desejaEnderecoEntregaNaEtapa3) {
+    if (cadastrarEnderecoEntregaDiferente) {
       if (
         apenasDigitos(cepEntrega).length !== 8 ||
         !ruaEntrega.trim() ||
@@ -1007,7 +1312,7 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
         ufEntrega.trim().length !== 2
       ) {
         setErroMsg(
-          'Preencha o endereço completo de entrega (CEP, Rua, Bairro, Cidade e UF) para salvar na tabela de endereços.'
+          'Preencha o endereço completo de entrega (CEP, Rua, Bairro, Cidade e UF) para salvar como ENTREGA.'
         );
         return;
       }
@@ -1017,14 +1322,12 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
     try {
       const enderecoFiscalObj = montarEnderecoFiscalPayload();
       const enderecoEntregaObj = montarEnderecoEntregaPayload();
-      const temEnderecoEntregaPreenchido =
-        apenasDigitos(cepEntrega).length === 8 && Boolean(ruaEntrega.trim());
 
       const payload: any = {
         ...(modoCliente === 'EXISTENTE'
           ? {
               clienteId: Number(clienteIdSelecionado) || clienteIdSelecionado,
-              ...(temEnderecoEntregaPreenchido
+              ...(cadastrarEnderecoEntregaDiferente
                 ? {
                     enderecoEntrega: enderecoEntregaObj,
                     enderecoCliente: enderecoEntregaObj,
@@ -1058,7 +1361,7 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
                 endereco: enderecoFiscalObj,
                 enderecoFiscal: enderecoFiscalObj,
               },
-              ...(temEnderecoEntregaPreenchido ? { enderecoEntrega: enderecoEntregaObj } : {}),
+              ...(cadastrarEnderecoEntregaDiferente ? { enderecoEntrega: enderecoEntregaObj } : {}),
             }),
         itens: itensCarrinho.map((item) => ({
           produtoId: item.produtoId,
@@ -1099,9 +1402,6 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
     } catch (err: any) {
       const msgErro =
         err?.response?.data?.message || err?.message || 'Erro ao enviar venda no balcão.';
-      if (msgErro.toLowerCase().includes('endere')) {
-        setExigirEnderecoParaPedido(true);
-      }
       setErroMsg(msgErro);
     } finally {
       setEnviando(false);
@@ -1119,11 +1419,6 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
   };
 
   if (!isOpen) return null;
-
-  const mostrarBlocoEnderecoEntrega =
-    cadastrarEnderecoEntregaDiferente ||
-    exigirEnderecoParaPedido ||
-    (!retiradaNoBalcao && modoCliente === 'EXISTENTE');
 
   return (
     <div className={styles.overlay} onClick={onClose}>
@@ -1333,24 +1628,14 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
                             ? formatarCpf(clienteSelecionado.cpf)
                             : 'Não informado'}
                         </span>
+                        {enderecoFiscalCliente && (
+                          <span>
+                            <strong>Endereço Fiscal:</strong>{' '}
+                            {formatarEnderecoResumo(enderecoFiscalCliente)}
+                          </span>
+                        )}
                       </div>
                     )}
-
-                    {clienteSelecionado &&
-                      (!clienteSelecionadoTemEndereco || exigirEnderecoParaPedido) && (
-                        <div className={styles.saveClientBar}>
-                          <span className={styles.helperHint}>
-                            Cliente sem endereço cadastrado. Preencha na seção 3 abaixo para gravar na tabela de endereços.
-                          </span>
-                          <button
-                            type="button"
-                            className={styles.secondaryButton}
-                            onClick={() => setExigirEnderecoParaPedido(true)}
-                          >
-                            Preencher endereço agora
-                          </button>
-                        </div>
-                      )}
                   </>
                 ) : (
                   <>
@@ -1547,12 +1832,18 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
 
                     <div className={styles.subSectionBox}>
                       <div className={styles.subSectionHeader}>
-                        <h4 className={styles.subSectionTitle}>Endereço Fiscal (Salvo como FISCAL) *</h4>
-                        <span className={styles.helperHint}>
-                          {buscandoCepCadastro
-                            ? 'Consultando CEP...'
-                            : 'Digite o CEP para preencher rua, bairro, cidade, UF e IBGE'}
-                        </span>
+                        <h4 className={styles.subSectionTitle}>Endereço do Cadastro *</h4>
+                        <select
+                          className={styles.select}
+                          value={cadTipoEndereco}
+                          onChange={(e) =>
+                            setCadTipoEndereco(normalizarTipoEndereco(e.target.value))
+                          }
+                        >
+                          <option value="AMBOS">AMBOS (Fiscal + Entrega)</option>
+                          <option value="FISCAL">FISCAL</option>
+                          <option value="ENTREGA">ENTREGA</option>
+                        </select>
                       </div>
 
                       <div className={styles.gridAddressTop}>
@@ -1647,7 +1938,9 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
 
                       <div className={styles.saveClientBar}>
                         <span className={styles.helperHint}>
-                          A pessoa ainda não fechou o pedido? Você já pode salvar os dados no banco agora.
+                          {buscandoCepCadastro
+                            ? 'Consultando CEP...'
+                            : 'A pessoa ainda não fechou o pedido? Você já pode salvar os dados no banco agora.'}
                         </span>
                         <button
                           type="button"
@@ -1845,7 +2138,7 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
                         <span className={styles.helperHint}>
                           {cepEfetivoEntrega.length === 8
                             ? `CEP de destino: ${formatarCep(cepEfetivoEntrega)}`
-                            : 'Preencha um CEP com 8 dígitos abaixo para cotar'}
+                            : 'Preencha um CEP com 8 dígitos para cotar'}
                         </span>
                       </div>
                       <button
@@ -1913,17 +2206,26 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
                   </>
                 )}
 
-                {mostrarBlocoEnderecoEntrega && (
+                {cadastrarEnderecoEntregaDiferente && (
                   <div className={styles.subSectionBox}>
                     <div className={styles.subSectionHeader}>
-                      <h4 className={styles.subSectionTitle}>
-                        Endereço de Entrega (Salvo como ENTREGA)
-                      </h4>
-                      <span className={styles.helperHint}>
-                        {buscandoCepEntrega
-                          ? 'Consultando CEP...'
-                          : 'Digite o CEP para preencher rua, bairro, cidade, UF e IBGE'}
-                      </span>
+                      <h4 className={styles.subSectionTitle}>Endereço de Entrega (ENTREGA)</h4>
+                      <div className={styles.linkActionRow}>
+                        <span className={styles.helperHint}>
+                          {buscandoUltimoEntrega
+                            ? 'Buscando último endereço ENTREGA...'
+                            : buscandoCepEntrega
+                            ? 'Consultando CEP...'
+                            : 'Preenchido com o último endereço ENTREGA'}
+                        </span>
+                        <button
+                          type="button"
+                          className={styles.secondaryButton}
+                          onClick={limparCamposEntrega}
+                        >
+                          Limpar endereço
+                        </button>
+                      </div>
                     </div>
 
                     <div className={styles.gridAddressTop}>

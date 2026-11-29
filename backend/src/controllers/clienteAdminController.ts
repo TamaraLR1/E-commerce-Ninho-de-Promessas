@@ -8,6 +8,46 @@ const STATUS_CONSIDERADOS_LT = ['PAGO', 'EM_SEPARACAO', 'ENVIADO', 'ENTREGUE'] a
 const onlyDigits = (value?: string | null) => (value ? String(value).replace(/\D/g, '') : '');
 const cleanText = (value?: string | null) => (typeof value === 'string' ? value.trim() : '');
 
+function normalizarTipoEndereco(tipo?: string | null): 'FISCAL' | 'ENTREGA' | 'AMBOS' {
+  const upper = String(tipo || '').trim().toUpperCase();
+  if (upper === 'FISCAL') return 'FISCAL';
+  if (upper === 'ENTREGA') return 'ENTREGA';
+  return 'AMBOS';
+}
+
+function extrairEnderecosPorTipo(
+  enderecos: any[] = [],
+  enderecoFiscalEmpresa?: any | null
+) {
+  const ordenados = [...enderecos].sort((a, b) => {
+    if (Boolean(b?.principal) !== Boolean(a?.principal)) {
+      return Number(Boolean(b?.principal)) - Number(Boolean(a?.principal));
+    }
+    return new Date(b?.createdAt || 0).getTime() - new Date(a?.createdAt || 0).getTime();
+  });
+
+  const ultimoEnderecoFiscal =
+    enderecoFiscalEmpresa ||
+    ordenados.find((e) => {
+      const t = normalizarTipoEndereco(e?.tipo);
+      return t === 'FISCAL' || t === 'AMBOS';
+    }) ||
+    ordenados[0] ||
+    null;
+
+  const ultimoEnderecoEntrega =
+    ordenados.find((e) => normalizarTipoEndereco(e?.tipo) === 'ENTREGA') ||
+    ordenados.find((e) => normalizarTipoEndereco(e?.tipo) === 'AMBOS') ||
+    ultimoEnderecoFiscal ||
+    null;
+
+  return {
+    enderecos: ordenados,
+    ultimoEnderecoFiscal,
+    ultimoEnderecoEntrega,
+  };
+}
+
 function validarCpf(cpfRaw?: string | null): boolean {
   const cpf = onlyDigits(cpfRaw);
   if (cpf.length !== 11 || /^(\d)\1{10}$/.test(cpf)) return false;
@@ -85,7 +125,11 @@ export const clienteAdminController = {
               nomeFantasia: true,
               indicadorIE: true,
               inscricaoEstadual: true,
+              enderecoFiscal: true,
             },
+          },
+          enderecos: {
+            orderBy: [{ principal: 'desc' }, { createdAt: 'desc' }],
           },
           pedidos: {
             select: {
@@ -132,10 +176,24 @@ export const clienteAdminController = {
           )
         );
 
+        const { enderecos: enderecosInfo } = extrairEnderecosPorTipo(
+          c.enderecos || [],
+          c.empresa?.enderecoFiscal || null
+        );
+
         const { pedidos, ...restoCliente } = c;
         return {
           ...restoCliente,
           ativo: (restoCliente as any).ativo !== undefined ? Boolean((restoCliente as any).ativo) : true,
+          enderecos: enderecosInfo,
+          ultimoEnderecoFiscal: enderecosInfo.find((e) => {
+            const t = normalizarTipoEndereco(e?.tipo);
+            return t === 'FISCAL' || t === 'AMBOS';
+          }) || c.empresa?.enderecoFiscal || enderecosInfo[0] || null,
+          ultimoEnderecoEntrega: enderecosInfo.find((e) => normalizarTipoEndereco(e?.tipo) === 'ENTREGA') ||
+            enderecosInfo.find((e) => normalizarTipoEndereco(e?.tipo) === 'AMBOS') ||
+            enderecosInfo[0] ||
+            null,
           ltv: Number(ltv.toFixed(2)),
           totalPedidos: c._count.pedidos,
           totalPedidosPagos: pedidosValidos.length,
@@ -250,10 +308,16 @@ export const clienteAdminController = {
       const ultimoPedidoData = ultimoPedido?.createdAt || ultimoPedidoPago?.createdAt || null;
       const ultimoPedidoNumero = ultimoPedido?.numeroPedido || ultimoPedidoPago?.numeroPedido || null;
 
+      const { enderecos: enderecosInfo, ultimoEnderecoFiscal, ultimoEnderecoEntrega } =
+        extrairEnderecosPorTipo(cliente.enderecos || [], cliente.empresa?.enderecoFiscal || null);
+
       const serializado = {
         ...cliente,
         ativo: (cliente as any).ativo !== undefined ? Boolean((cliente as any).ativo) : true,
         blingContatoId: cliente.blingContatoId ? cliente.blingContatoId.toString() : null,
+        enderecos: enderecosInfo,
+        ultimoEnderecoFiscal,
+        ultimoEnderecoEntrega,
         ultimoPedidoData,
         ultimoPedidoNumero,
         empresa: cliente.empresa
@@ -470,6 +534,9 @@ export const clienteAdminController = {
           sexo: true,
           receberNovidades: true,
           empresa: true,
+          enderecos: {
+            orderBy: [{ principal: 'desc' }, { createdAt: 'desc' }],
+          },
         },
       });
 

@@ -27,6 +27,13 @@ const FRONTEND_URL = (
   'https://ninho.tamaralr.com.br'
 ).replace(/\/+$/, '');
 
+function normalizarTipoEndereco(tipo?: string | null): 'FISCAL' | 'ENTREGA' | 'AMBOS' {
+  const upper = String(tipo || '').trim().toUpperCase();
+  if (upper === 'FISCAL') return 'FISCAL';
+  if (upper === 'ENTREGA') return 'ENTREGA';
+  return 'AMBOS';
+}
+
 function validarCpfMatematica(cpfRaw: string): boolean {
   const cpf = String(cpfRaw || '').replace(/\D/g, '');
   if (cpf.length !== 11) return false;
@@ -578,10 +585,16 @@ export const pedidoController = {
           return res.status(404).json({ message: 'Cliente selecionado não encontrado.' });
         }
 
-        enderecoCadastroId =
-          clienteFinal.empresa?.enderecoFiscalId ||
-          clienteFinal.enderecos?.find((e: any) => e.tipo === 'FISCAL')?.id ||
-          clienteFinal.enderecos?.[0]?.id;
+        const listaEnd = clienteFinal.enderecos || [];
+        const endFiscal =
+          clienteFinal.empresa?.enderecoFiscal ||
+          listaEnd.find((e: any) => {
+            const t = normalizarTipoEndereco(e.tipo);
+            return t === 'FISCAL' || t === 'AMBOS';
+          }) ||
+          listaEnd[0];
+
+        enderecoCadastroId = clienteFinal.empresa?.enderecoFiscalId || endFiscal?.id;
       } else if (
         (cadastroCompleto && typeof cadastroCompleto === 'object') ||
         (cadastroRapido && typeof cadastroRapido === 'object')
@@ -681,6 +694,7 @@ export const pedidoController = {
         }
 
         const end = src.endereco || src.enderecoFiscal || {};
+        const tipoEnderecoCadastro = normalizarTipoEndereco(end.tipo || 'FISCAL');
         const cepLimpo = String(end.cep || '').replace(/\D/g, '');
         const ruaLimpa = String(end.rua || end.logradouro || '').trim();
         const numeroLimpo = String(end.numero || '').trim();
@@ -722,11 +736,10 @@ export const pedidoController = {
             include: { empresa: true },
           });
 
-          // Endereço do cadastro sempre salvo como FISCAL
-          const novoEnderecoFiscal = await tx.endereco.create({
+          const novoEnderecoCadastro = await tx.endereco.create({
             data: {
               userId: novoUser.id,
-              tipo: 'FISCAL',
+              tipo: tipoEnderecoCadastro,
               principal: true,
               cep: cepLimpo,
               rua: ruaLimpa,
@@ -746,7 +759,7 @@ export const pedidoController = {
           if (tipoFat === 'PJ' && novoUser.empresa) {
             await tx.empresa.update({
               where: { id: novoUser.empresa.id },
-              data: { enderecoFiscalId: novoEnderecoFiscal.id },
+              data: { enderecoFiscalId: novoEnderecoCadastro.id },
             });
           }
 
@@ -758,7 +771,7 @@ export const pedidoController = {
             },
           });
 
-          return { userCompleto, enderecoId: novoEnderecoFiscal.id };
+          return { userCompleto, enderecoId: novoEnderecoCadastro.id };
         });
 
         clienteFinal = criado.userCompleto;
@@ -866,28 +879,45 @@ export const pedidoController = {
           ? limparDocumento(clienteFinal.empresa.cnpj)
           : String(clienteFinal.cpf || '').replace(/\D/g, '');
 
-        let enderecoEntregaFinalId: string | undefined = enderecoCadastroId;
+        const listaEnderecosUser = clienteFinal.enderecos || [];
+
+        const enderecoFiscalRegistro =
+          clienteFinal.empresa?.enderecoFiscal ||
+          listaEnderecosUser.find((e: any) => {
+            const t = normalizarTipoEndereco(e.tipo);
+            return t === 'FISCAL' || t === 'AMBOS';
+          }) ||
+          listaEnderecosUser[0];
+
         const enderecoFiscalPedidoId: string | undefined =
-          clienteFinal.empresa?.enderecoFiscalId ||
-          clienteFinal.enderecos?.find((e: any) => e.tipo === 'FISCAL')?.id ||
-          enderecoCadastroId;
+          clienteFinal.empresa?.enderecoFiscalId || enderecoFiscalRegistro?.id || enderecoCadastroId;
+
+        const ultimoEnderecoEntregaUser =
+          listaEnderecosUser.find((e: any) => normalizarTipoEndereco(e.tipo) === 'ENTREGA') ||
+          listaEnderecosUser.find((e: any) => normalizarTipoEndereco(e.tipo) === 'AMBOS') ||
+          enderecoFiscalRegistro;
+
+        let enderecoEntregaFinalId: string | undefined =
+          ultimoEnderecoEntregaUser?.id || enderecoFiscalPedidoId || enderecoCadastroId;
 
         const cepInformado = String(enderecoInformadoPayload?.cep || '').replace(/\D/g, '');
         const ruaInformada = String(
           enderecoInformadoPayload?.rua || enderecoInformadoPayload?.logradouro || ''
         ).trim();
 
-        // Quando informado um endereço diferente na etapa 3, salva como 'ENTREGA'
-        // preservando o endereço 'FISCAL' do cadastro para o mesmo userId.
         if (cepInformado.length === 8 && ruaInformada) {
+          const tipoSolicitado = normalizarTipoEndereco(
+            enderecoInformadoPayload?.tipo || 'ENTREGA'
+          );
           const ibgeEnt = enderecoInformadoPayload?.codigoIbge
             ? String(enderecoInformadoPayload.codigoIbge).replace(/\D/g, '')
             : '';
+
           const endEntregaCriado = await tx.endereco.create({
             data: {
-              userId: clienteFinal.id,
-              tipo: 'ENTREGA',
-              principal: !enderecoCadastroId,
+              userId: Number(clienteFinal.id),
+              tipo: tipoSolicitado,
+              principal: !enderecoFiscalPedidoId,
               cep: cepInformado,
               rua: ruaInformada,
               numero: String(enderecoInformadoPayload?.numero || 'S/N').trim(),
@@ -914,7 +944,6 @@ export const pedidoController = {
           );
         }
 
-        // PIX expira em 15 minutos; Link de pagamento / cartão mantém 48 horas
         const expiraEmData =
           statusInicial === 'PENDENTE'
             ? formaPgto === 'PIX_MP'
@@ -952,11 +981,11 @@ export const pedidoController = {
                 ? clienteFinal.empresa.inscricaoEstadual || null
                 : null,
             clienteFone: clienteFinal.telefone || null,
-            user: { connect: { id: clienteFinal.id } },
-            endereco: { connect: { id: enderecoEntregaFinalId } },
-            ...(enderecoFiscalPedidoId && {
-              enderecoFiscal: { connect: { id: enderecoFiscalPedidoId } },
-            }),
+            user: { connect: { id: Number(clienteFinal.id) } },
+            endereco: { connect: { id: String(enderecoEntregaFinalId) } },
+            ...(enderecoFiscalPedidoId
+              ? { enderecoFiscal: { connect: { id: String(enderecoFiscalPedidoId) } } }
+              : {}),
             historicoStatus: {
               create: {
                 status: statusInicial,
@@ -1184,6 +1213,7 @@ export const pedidoController = {
 
         enderecoEntrega: p.endereco
           ? {
+              tipo: normalizarTipoEndereco(p.endereco.tipo),
               logradouro: p.endereco.rua || p.endereco.logradouro || '',
               numero: p.endereco.numero || '',
               complemento: p.endereco.complemento || '',
@@ -1196,6 +1226,7 @@ export const pedidoController = {
 
         enderecoFiscal: p.enderecoFiscal
           ? {
+              tipo: normalizarTipoEndereco(p.enderecoFiscal.tipo),
               logradouro: p.enderecoFiscal.rua || '',
               numero: p.enderecoFiscal.numero || '',
               complemento: p.enderecoFiscal.complemento || '',

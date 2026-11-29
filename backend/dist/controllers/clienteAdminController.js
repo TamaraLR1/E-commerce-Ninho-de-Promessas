@@ -10,6 +10,38 @@ const documento_1 = require("../utils/documento");
 const STATUS_CONSIDERADOS_LT = ['PAGO', 'EM_SEPARACAO', 'ENVIADO', 'ENTREGUE'];
 const onlyDigits = (value) => (value ? String(value).replace(/\D/g, '') : '');
 const cleanText = (value) => (typeof value === 'string' ? value.trim() : '');
+function normalizarTipoEndereco(tipo) {
+    const upper = String(tipo || '').trim().toUpperCase();
+    if (upper === 'FISCAL')
+        return 'FISCAL';
+    if (upper === 'ENTREGA')
+        return 'ENTREGA';
+    return 'AMBOS';
+}
+function extrairEnderecosPorTipo(enderecos = [], enderecoFiscalEmpresa) {
+    const ordenados = [...enderecos].sort((a, b) => {
+        if (Boolean(b?.principal) !== Boolean(a?.principal)) {
+            return Number(Boolean(b?.principal)) - Number(Boolean(a?.principal));
+        }
+        return new Date(b?.createdAt || 0).getTime() - new Date(a?.createdAt || 0).getTime();
+    });
+    const ultimoEnderecoFiscal = enderecoFiscalEmpresa ||
+        ordenados.find((e) => {
+            const t = normalizarTipoEndereco(e?.tipo);
+            return t === 'FISCAL' || t === 'AMBOS';
+        }) ||
+        ordenados[0] ||
+        null;
+    const ultimoEnderecoEntrega = ordenados.find((e) => normalizarTipoEndereco(e?.tipo) === 'ENTREGA') ||
+        ordenados.find((e) => normalizarTipoEndereco(e?.tipo) === 'AMBOS') ||
+        ultimoEnderecoFiscal ||
+        null;
+    return {
+        enderecos: ordenados,
+        ultimoEnderecoFiscal,
+        ultimoEnderecoEntrega,
+    };
+}
 function validarCpf(cpfRaw) {
     const cpf = onlyDigits(cpfRaw);
     if (cpf.length !== 11 || /^(\d)\1{10}$/.test(cpf))
@@ -83,7 +115,11 @@ exports.clienteAdminController = {
                             nomeFantasia: true,
                             indicadorIE: true,
                             inscricaoEstadual: true,
+                            enderecoFiscal: true,
                         },
+                    },
+                    enderecos: {
+                        orderBy: [{ principal: 'desc' }, { createdAt: 'desc' }],
                     },
                     pedidos: {
                         select: {
@@ -117,10 +153,20 @@ exports.clienteAdminController = {
                 const ultimoPedido = c.pedidos[0] || null;
                 const ultimoPedidoPago = pedidosValidos[0] || null;
                 const tamanhosComprados = Array.from(new Set(pedidosValidos.flatMap((p) => p.itens.map((i) => i.tamanho?.nome).filter((n) => Boolean(n)))));
+                const { enderecos: enderecosInfo } = extrairEnderecosPorTipo(c.enderecos || [], c.empresa?.enderecoFiscal || null);
                 const { pedidos, ...restoCliente } = c;
                 return {
                     ...restoCliente,
                     ativo: restoCliente.ativo !== undefined ? Boolean(restoCliente.ativo) : true,
+                    enderecos: enderecosInfo,
+                    ultimoEnderecoFiscal: enderecosInfo.find((e) => {
+                        const t = normalizarTipoEndereco(e?.tipo);
+                        return t === 'FISCAL' || t === 'AMBOS';
+                    }) || c.empresa?.enderecoFiscal || enderecosInfo[0] || null,
+                    ultimoEnderecoEntrega: enderecosInfo.find((e) => normalizarTipoEndereco(e?.tipo) === 'ENTREGA') ||
+                        enderecosInfo.find((e) => normalizarTipoEndereco(e?.tipo) === 'AMBOS') ||
+                        enderecosInfo[0] ||
+                        null,
                     ltv: Number(ltv.toFixed(2)),
                     totalPedidos: c._count.pedidos,
                     totalPedidosPagos: pedidosValidos.length,
@@ -228,10 +274,14 @@ exports.clienteAdminController = {
             const ultimoPedidoPago = pedidosValidos[0] || null;
             const ultimoPedidoData = ultimoPedido?.createdAt || ultimoPedidoPago?.createdAt || null;
             const ultimoPedidoNumero = ultimoPedido?.numeroPedido || ultimoPedidoPago?.numeroPedido || null;
+            const { enderecos: enderecosInfo, ultimoEnderecoFiscal, ultimoEnderecoEntrega } = extrairEnderecosPorTipo(cliente.enderecos || [], cliente.empresa?.enderecoFiscal || null);
             const serializado = {
                 ...cliente,
                 ativo: cliente.ativo !== undefined ? Boolean(cliente.ativo) : true,
                 blingContatoId: cliente.blingContatoId ? cliente.blingContatoId.toString() : null,
+                enderecos: enderecosInfo,
+                ultimoEnderecoFiscal,
+                ultimoEnderecoEntrega,
                 ultimoPedidoData,
                 ultimoPedidoNumero,
                 empresa: cliente.empresa
@@ -413,6 +463,9 @@ exports.clienteAdminController = {
                     sexo: true,
                     receberNovidades: true,
                     empresa: true,
+                    enderecos: {
+                        orderBy: [{ principal: 'desc' }, { createdAt: 'desc' }],
+                    },
                 },
             });
             return res.status(200).json({
