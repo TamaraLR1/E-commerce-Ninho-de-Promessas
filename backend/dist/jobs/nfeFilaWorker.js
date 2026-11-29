@@ -1,6 +1,5 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.validarPreRequisitosFiscais = validarPreRequisitosFiscais;
 exports.processarFilaNfe = processarFilaNfe;
 exports.iniciarWorkerFilaNfe = iniciarWorkerFilaNfe;
 exports.pararWorkerFilaNfe = pararWorkerFilaNfe;
@@ -8,87 +7,12 @@ const prisma_1 = require("../lib/prisma");
 const socket_1 = require("../socket");
 const notaFiscalController_1 = require("../controllers/notaFiscalController");
 const blingService_1 = require("../services/blingService");
-const documento_1 = require("../utils/documento");
 let filaEmExecucao = false;
 let workerIniciado = false;
 let intervalId = null;
 const MAX_TENTATIVAS_TRANSITORIAS = 3;
 const tentativasPorPedido = new Map();
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-function validarCpfBasico(cpf) {
-    const limpo = cpf.replace(/\D/g, '');
-    if (limpo.length !== 11 || /^(\d)\1{10}$/.test(limpo))
-        return false;
-    let soma = 0;
-    for (let i = 1; i <= 9; i++) {
-        soma += parseInt(limpo.substring(i - 1, i), 10) * (11 - i);
-    }
-    let resto = (soma * 10) % 11;
-    if (resto === 10 || resto === 11)
-        resto = 0;
-    if (resto !== parseInt(limpo.substring(9, 10), 10))
-        return false;
-    soma = 0;
-    for (let i = 1; i <= 10; i++) {
-        soma += parseInt(limpo.substring(i - 1, i), 10) * (12 - i);
-    }
-    resto = (soma * 10) % 11;
-    if (resto === 10 || resto === 11)
-        resto = 0;
-    return resto === parseInt(limpo.substring(10, 11), 10);
-}
-function validarPreRequisitosFiscais(pedido) {
-    if (!pedido)
-        return 'Pedido não encontrado para emissão de NF-e.';
-    if (pedido.status !== 'PAGO') {
-        return `Pedido com status "${pedido.status}" não está apto para emissão de NF-e (exige status PAGO).`;
-    }
-    const docLimpo = (0, documento_1.limparDocumento)(pedido.clienteCpf || '');
-    const isPj = pedido.tipoFaturamento === 'PJ' || docLimpo.length === 14;
-    const docValido = isPj
-        ? (0, documento_1.validarCnpjAlfanumerico)(docLimpo)
-        : validarCpfBasico(docLimpo);
-    if (!docValido) {
-        return `Documento fiscal (${isPj ? 'CNPJ' : 'CPF'}) inválido ou ausente no pedido.`;
-    }
-    const end = pedido.enderecoFiscal || pedido.endereco;
-    const cepLimpo = end?.cep ? String(end.cep).replace(/\D/g, '') : '';
-    const rua = end?.rua || end?.logradouro || '';
-    const numero = end?.numero ? String(end.numero).trim() : '';
-    const bairro = end?.bairro ? String(end.bairro).trim() : '';
-    const cidade = end?.cidade ? String(end.cidade).trim() : '';
-    const uf = end?.estado || end?.uf || '';
-    if (!end ||
-        cepLimpo.length !== 8 ||
-        !rua ||
-        !numero ||
-        !bairro ||
-        !cidade ||
-        String(uf).trim().length !== 2) {
-        return 'Endereço completo (CEP, logradouro, número, bairro, cidade e UF) é obrigatório para emitir NF-e.';
-    }
-    const itens = Array.isArray(pedido.itens) ? pedido.itens : [];
-    if (itens.length === 0) {
-        return 'Pedido sem itens para emissão de NF-e.';
-    }
-    const temItemInvalido = itens.some((item) => Number(item.quantidade || 0) <= 0 ||
-        Number(item.precoUnitario ?? item.preco ?? 0) <= 0);
-    if (temItemInvalido) {
-        return 'Um ou mais itens do pedido possuem quantidade ou valor unitário inválido.';
-    }
-    return null;
-}
-function isErroTransitorio(error) {
-    const status = error?.response?.status;
-    const code = error?.code;
-    return (status === 429 ||
-        status === 502 ||
-        status === 503 ||
-        status === 504 ||
-        code === 'ECONNRESET' ||
-        code === 'ETIMEDOUT' ||
-        code === 'ECONNABORTED');
-}
 function extrairMensagemErro(error) {
     const apiDesc = error?.response?.data?.error?.description ||
         error?.response?.data?.error?.message ||
@@ -134,7 +58,7 @@ async function processarFilaNfe() {
                 tentativasPorPedido.delete(proximo.id);
                 continue;
             }
-            const erroPreRequisito = validarPreRequisitosFiscais(proximo);
+            const erroPreRequisito = (0, blingService_1.validarPreRequisitosFiscais)(proximo);
             if (erroPreRequisito) {
                 tentativasPorPedido.delete(proximo.id);
                 const bloqueado = await prisma_1.prisma.pedido.update({
@@ -172,7 +96,7 @@ async function processarFilaNfe() {
             }
             catch (err) {
                 const mensagemErro = extrairMensagemErro(err);
-                const transitorio = isErroTransitorio(err);
+                const transitorio = (0, blingService_1.isErroTransitorioBling)(err);
                 const tentativaAtual = (tentativasPorPedido.get(proximo.id) || 0) + 1;
                 if (transitorio && tentativaAtual < MAX_TENTATIVAS_TRANSITORIAS) {
                     tentativasPorPedido.set(proximo.id, tentativaAtual);

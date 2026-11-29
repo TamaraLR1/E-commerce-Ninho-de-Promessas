@@ -8,9 +8,15 @@ import { formatarPedidoFiscal } from './notaFiscalController';
 import { limparDocumento, validarCnpjAlfanumerico } from '../utils/documento';
 import { enfileirarNfeDoPedido } from '../services/blingService';
 
-const mpAccessToken =
-  process.env.MERCADOPAGO_ACCESS_TOKEN ||
-  'APP_USR-6241648762325115-101109-22bbdb4d167baad86cf6c9f6f2776dc8-3529610690';
+function obterMpAccessToken(): string {
+  const token = String(process.env.MERCADOPAGO_ACCESS_TOKEN || '').trim();
+  if (!token) {
+    throw new Error('MERCADOPAGO_ACCESS_TOKEN não configurado nas variáveis de ambiente.');
+  }
+  return token;
+}
+
+const mpAccessToken = obterMpAccessToken();
 const client = new MercadoPagoConfig({ accessToken: mpAccessToken });
 const paymentClient = new Payment(client);
 const preferenceClient = new Preference(client);
@@ -248,6 +254,7 @@ export const pedidoController = {
         const identificacaoMp = resolverIdentificacaoMercadoPago(isCnpj, documentoLimpo);
 
         const paymentBody: any = {
+          external_reference: pedidoExistente.id,
           transaction_amount: Number(pedidoExistente.valorTotal),
           description: description || `Refazendo pagamento Pedido #${pedidoExistente.id.slice(0, 8)}`,
           notification_url: `${BACKEND_URL}/api/webhooks/mercadopago`,
@@ -283,15 +290,15 @@ export const pedidoController = {
           mpResponse.status === 'approved'
             ? 'PAGO'
             : mpResponse.status === 'rejected'
-            ? 'RECUSADO'
-            : 'PENDENTE';
+              ? 'RECUSADO'
+              : 'PENDENTE';
 
         const observacaoRefazer =
           statusMapeado === 'PAGO'
             ? 'Pagamento aprovado via Cartão de Crédito no Checkout.'
             : statusMapeado === 'RECUSADO'
-            ? `Pagamento recusado pelo Mercado Pago (${mpStatusDetail || 'sem detalhe'}).`
-            : 'Novo código PIX gerado no Checkout.';
+              ? `Pagamento recusado pelo Mercado Pago (${mpStatusDetail || 'sem detalhe'}).`
+              : 'Novo código PIX gerado no Checkout.';
 
         const pedidoAtualizado = await prisma.pedido.update({
           where: { id: pedidoExistente.id },
@@ -302,8 +309,8 @@ export const pedidoController = {
               statusMapeado === 'PAGO'
                 ? null
                 : isPix
-                ? new Date(Date.now() + 15 * 60 * 1000)
-                : pedidoExistente.expiraEm,
+                  ? new Date(Date.now() + 15 * 60 * 1000)
+                  : pedidoExistente.expiraEm,
             metodoPagamento: isCartao ? 'credit_card' : 'pix',
             createdAt: new Date(),
             historicoStatus: {
@@ -966,8 +973,8 @@ export const pedidoController = {
               formaPgto === 'PAGO_BALCAO'
                 ? 'balcao_confirmado'
                 : formaPgto === 'PIX_MP'
-                ? 'pix'
-                : 'checkout_link',
+                  ? 'pix'
+                  : 'checkout_link',
             status: statusInicial,
             expiraEm: expiraEmData,
             tipoFaturamento: usarPJ ? 'PJ' : 'PF',
@@ -1026,6 +1033,7 @@ export const pedidoController = {
 
         const mpPix: any = await paymentClient.create({
           body: {
+            external_reference: pedidoCriado.id,
             transaction_amount: Number(pedidoCriado.valorTotal),
             description: `Pedido #${pedidoCriado.id.slice(0, 8)} - Ninho de Promessas`,
             notification_url: `${BACKEND_URL}/api/webhooks/mercadopago`,
@@ -1146,7 +1154,8 @@ export const pedidoController = {
         error?.message?.includes('sobrenome') ||
         error?.message?.includes('WhatsApp') ||
         error?.message?.includes('endereço') ||
-        error?.message?.includes('Inscrição Estadual')
+        error?.message?.includes('Inscrição Estadual') ||
+        error?.message?.includes('MERCADOPAGO_ACCESS_TOKEN')
       ) {
         return res.status(400).json({ message: error.message });
       }
@@ -1183,7 +1192,9 @@ export const pedidoController = {
 
       const pedidosFormatados = pedidos.map((p: any) => ({
         id: p.id,
-        codigoPedido: p.numeroPedido ? String(p.numeroPedido) : (p.codigoPedido || p.id.slice(0, 8)),
+        codigoPedido: p.numeroPedido
+          ? String(p.numeroPedido)
+          : p.codigoPedido || p.id.slice(0, 8),
 
         tipoFaturamento: p.tipoFaturamento || 'PF',
         clienteNome: p.clienteNome || p.user?.nome || 'Cliente Não Identificado',
@@ -1199,6 +1210,11 @@ export const pedidoController = {
         freteValor: Number(p.valorFrete ?? p.freteValor ?? 0),
 
         metodoPagamento: p.metodoPagamento || p.formaPagamento || 'PIX / Cartão',
+        mpPaymentId: p.mpPaymentId || null,
+        mpRefundId: p.mpRefundId || null,
+        motivoCancelamento: p.motivoCancelamento || null,
+        canceladoPorAdminId: p.canceladoPorAdminId ?? null,
+        dataCancelamento: p.dataCancelamento || null,
         servicoFrete: p.servicoFrete || p.metodoFrete || p.transportadora || 'Retirar na Loja',
 
         rastreioCodigo: p.codigoRastreio || p.rastreioCodigo || '',
@@ -1302,7 +1318,9 @@ export const pedidoController = {
 
       const pedidosFormatados = pedidos.map((p) => ({
         id: p.id,
-        codigoPedido: (p as any).codigoPedido || ((p as any).numeroPedido ? String((p as any).numeroPedido) : p.id.slice(0, 8)),
+        codigoPedido:
+          (p as any).codigoPedido ||
+          ((p as any).numeroPedido ? String((p as any).numeroPedido) : p.id.slice(0, 8)),
         tipoFaturamento: (p as any).tipoFaturamento || 'PF',
         clienteNome: (p as any).clienteNome || '',
         clienteNomeFantasia: (p as any).clienteNomeFantasia || '',
@@ -1444,12 +1462,29 @@ export const pedidoController = {
 
       const pedidoFormatado = {
         id: pedidoAtualizado.id,
-        codigoPedido: (pedidoAtualizado as any).codigoPedido || ((pedidoAtualizado as any).numeroPedido ? String((pedidoAtualizado as any).numeroPedido) : pedidoAtualizado.id.slice(0, 8)),
+        codigoPedido:
+          (pedidoAtualizado as any).codigoPedido ||
+          ((pedidoAtualizado as any).numeroPedido
+            ? String((pedidoAtualizado as any).numeroPedido)
+            : pedidoAtualizado.id.slice(0, 8)),
         status: pedidoAtualizado.status,
         total: Number((pedidoAtualizado as any).total || (pedidoAtualizado as any).valorTotal || 0),
-        valorFrete: Number((pedidoAtualizado as any).valorFrete || (pedidoAtualizado as any).freteValor || 0),
-        servicoFrete: (pedidoAtualizado as any).servicoFrete || (pedidoAtualizado as any).metodoFrete || 'Entrega Padrão',
-        codigoRastreio: (pedidoAtualizado as any).codigoRastreio || (pedidoAtualizado as any).rastreioCodigo || '',
+        valorFrete: Number(
+          (pedidoAtualizado as any).valorFrete || (pedidoAtualizado as any).freteValor || 0
+        ),
+        servicoFrete:
+          (pedidoAtualizado as any).servicoFrete ||
+          (pedidoAtualizado as any).metodoFrete ||
+          'Entrega Padrão',
+        codigoRastreio:
+          (pedidoAtualizado as any).codigoRastreio ||
+          (pedidoAtualizado as any).rastreioCodigo ||
+          '',
+        mpPaymentId: pedidoAtualizado.mpPaymentId || null,
+        mpRefundId: pedidoAtualizado.mpRefundId || null,
+        motivoCancelamento: pedidoAtualizado.motivoCancelamento || null,
+        canceladoPorAdminId: pedidoAtualizado.canceladoPorAdminId ?? null,
+        dataCancelamento: pedidoAtualizado.dataCancelamento || null,
         createdAt: pedidoAtualizado.createdAt,
         userId: pedidoAtualizado.userId,
 
@@ -1545,6 +1580,7 @@ export const pedidoController = {
       const expiracaoPixDate = new Date(Date.now() + 15 * 60 * 1000);
 
       const paymentBody = {
+        external_reference: pedido.id,
         transaction_amount: Number(pedido.valorTotal),
         description: `Refazendo pagamento Pedido #${pedido.id.slice(0, 8)}`,
         notification_url: `${BACKEND_URL}/api/webhooks/mercadopago`,
@@ -1574,7 +1610,8 @@ export const pedidoController = {
           historicoStatus: {
             create: {
               status: 'PENDENTE',
-              observacao: 'Novo código PIX gerado para nova tentativa de pagamento (expira em 15 min).',
+              observacao:
+                'Novo código PIX gerado para nova tentativa de pagamento (expira em 15 min).',
             },
           },
         },
@@ -1599,7 +1636,9 @@ export const pedidoController = {
       });
     } catch (error: any) {
       console.error('Erro ao atualizar pagamento:', error);
-      return res.status(500).json({ message: 'Erro ao processar pagamento.', error: error.message });
+      return res
+        .status(500)
+        .json({ message: 'Erro ao processar pagamento.', error: error.message });
     }
   },
 };

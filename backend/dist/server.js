@@ -12,6 +12,7 @@ const cors_1 = __importDefault(require("cors"));
 const authRoutes_1 = require("./routes/authRoutes");
 const adminRoutes_1 = __importDefault(require("./routes/adminRoutes"));
 const clienteAdminRoutes_1 = require("./routes/clienteAdminRoutes");
+const cancelamentoTardioAdminRoutes_1 = require("./routes/cancelamentoTardioAdminRoutes");
 const categoriaRoutes_1 = __importDefault(require("./routes/categoriaRoutes"));
 const tamanhoRoutes_1 = __importDefault(require("./routes/tamanhoRoutes"));
 const corRoutes_1 = __importDefault(require("./routes/corRoutes"));
@@ -65,6 +66,7 @@ app.get('/api/health', (_req, res) => {
 app.use('/api', authRoutes_1.authRoutes);
 app.use('/api', adminRoutes_1.default);
 app.use('/api', clienteAdminRoutes_1.clienteAdminRoutes);
+app.use('/api', cancelamentoTardioAdminRoutes_1.cancelamentoTardioAdminRoutes);
 app.use('/api', categoriaRoutes_1.default);
 app.use('/api', tamanhoRoutes_1.default);
 app.use('/api', corRoutes_1.default);

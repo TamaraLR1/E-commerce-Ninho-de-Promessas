@@ -12,8 +12,14 @@ const socket_1 = require("../socket");
 const notaFiscalController_1 = require("./notaFiscalController");
 const documento_1 = require("../utils/documento");
 const blingService_1 = require("../services/blingService");
-const mpAccessToken = process.env.MERCADOPAGO_ACCESS_TOKEN ||
-    'APP_USR-6241648762325115-101109-22bbdb4d167baad86cf6c9f6f2776dc8-3529610690';
+function obterMpAccessToken() {
+    const token = String(process.env.MERCADOPAGO_ACCESS_TOKEN || '').trim();
+    if (!token) {
+        throw new Error('MERCADOPAGO_ACCESS_TOKEN não configurado nas variáveis de ambiente.');
+    }
+    return token;
+}
+const mpAccessToken = obterMpAccessToken();
 const client = new mercadopago_1.MercadoPagoConfig({ accessToken: mpAccessToken });
 const paymentClient = new mercadopago_1.Payment(client);
 const preferenceClient = new mercadopago_1.Preference(client);
@@ -194,6 +200,7 @@ exports.pedidoController = {
                 const isCnpj = pedidoExistente.tipoFaturamento === 'PJ' || (0, documento_1.validarCnpjAlfanumerico)(documentoLimpo);
                 const identificacaoMp = resolverIdentificacaoMercadoPago(isCnpj, documentoLimpo);
                 const paymentBody = {
+                    external_reference: pedidoExistente.id,
                     transaction_amount: Number(pedidoExistente.valorTotal),
                     description: description || `Refazendo pagamento Pedido #${pedidoExistente.id.slice(0, 8)}`,
                     notification_url: `${BACKEND_URL}/api/webhooks/mercadopago`,
@@ -830,6 +837,7 @@ exports.pedidoController = {
                 const expiracaoPixIso = new Date(Date.now() + 15 * 60 * 1000).toISOString();
                 const mpPix = await paymentClient.create({
                     body: {
+                        external_reference: pedidoCriado.id,
                         transaction_amount: Number(pedidoCriado.valorTotal),
                         description: `Pedido #${pedidoCriado.id.slice(0, 8)} - Ninho de Promessas`,
                         notification_url: `${BACKEND_URL}/api/webhooks/mercadopago`,
@@ -937,7 +945,8 @@ exports.pedidoController = {
                 error?.message?.includes('sobrenome') ||
                 error?.message?.includes('WhatsApp') ||
                 error?.message?.includes('endereço') ||
-                error?.message?.includes('Inscrição Estadual')) {
+                error?.message?.includes('Inscrição Estadual') ||
+                error?.message?.includes('MERCADOPAGO_ACCESS_TOKEN')) {
                 return res.status(400).json({ message: error.message });
             }
             console.error('Erro ao registrar venda no balcão:', error);
@@ -971,7 +980,9 @@ exports.pedidoController = {
             });
             const pedidosFormatados = pedidos.map((p) => ({
                 id: p.id,
-                codigoPedido: p.numeroPedido ? String(p.numeroPedido) : (p.codigoPedido || p.id.slice(0, 8)),
+                codigoPedido: p.numeroPedido
+                    ? String(p.numeroPedido)
+                    : p.codigoPedido || p.id.slice(0, 8),
                 tipoFaturamento: p.tipoFaturamento || 'PF',
                 clienteNome: p.clienteNome || p.user?.nome || 'Cliente Não Identificado',
                 clienteNomeFantasia: p.clienteNomeFantasia || '',
@@ -984,6 +995,11 @@ exports.pedidoController = {
                 total: Number(p.valorTotal ?? p.total ?? p.subtotal ?? 0),
                 freteValor: Number(p.valorFrete ?? p.freteValor ?? 0),
                 metodoPagamento: p.metodoPagamento || p.formaPagamento || 'PIX / Cartão',
+                mpPaymentId: p.mpPaymentId || null,
+                mpRefundId: p.mpRefundId || null,
+                motivoCancelamento: p.motivoCancelamento || null,
+                canceladoPorAdminId: p.canceladoPorAdminId ?? null,
+                dataCancelamento: p.dataCancelamento || null,
                 servicoFrete: p.servicoFrete || p.metodoFrete || p.transportadora || 'Retirar na Loja',
                 rastreioCodigo: p.codigoRastreio || p.rastreioCodigo || '',
                 dataCriacao: p.createdAt || p.dataCriacao,
@@ -1073,7 +1089,8 @@ exports.pedidoController = {
             }
             const pedidosFormatados = pedidos.map((p) => ({
                 id: p.id,
-                codigoPedido: p.codigoPedido || (p.numeroPedido ? String(p.numeroPedido) : p.id.slice(0, 8)),
+                codigoPedido: p.codigoPedido ||
+                    (p.numeroPedido ? String(p.numeroPedido) : p.id.slice(0, 8)),
                 tipoFaturamento: p.tipoFaturamento || 'PF',
                 clienteNome: p.clienteNome || '',
                 clienteNomeFantasia: p.clienteNomeFantasia || '',
@@ -1200,12 +1217,24 @@ exports.pedidoController = {
             }
             const pedidoFormatado = {
                 id: pedidoAtualizado.id,
-                codigoPedido: pedidoAtualizado.codigoPedido || (pedidoAtualizado.numeroPedido ? String(pedidoAtualizado.numeroPedido) : pedidoAtualizado.id.slice(0, 8)),
+                codigoPedido: pedidoAtualizado.codigoPedido ||
+                    (pedidoAtualizado.numeroPedido
+                        ? String(pedidoAtualizado.numeroPedido)
+                        : pedidoAtualizado.id.slice(0, 8)),
                 status: pedidoAtualizado.status,
                 total: Number(pedidoAtualizado.total || pedidoAtualizado.valorTotal || 0),
                 valorFrete: Number(pedidoAtualizado.valorFrete || pedidoAtualizado.freteValor || 0),
-                servicoFrete: pedidoAtualizado.servicoFrete || pedidoAtualizado.metodoFrete || 'Entrega Padrão',
-                codigoRastreio: pedidoAtualizado.codigoRastreio || pedidoAtualizado.rastreioCodigo || '',
+                servicoFrete: pedidoAtualizado.servicoFrete ||
+                    pedidoAtualizado.metodoFrete ||
+                    'Entrega Padrão',
+                codigoRastreio: pedidoAtualizado.codigoRastreio ||
+                    pedidoAtualizado.rastreioCodigo ||
+                    '',
+                mpPaymentId: pedidoAtualizado.mpPaymentId || null,
+                mpRefundId: pedidoAtualizado.mpRefundId || null,
+                motivoCancelamento: pedidoAtualizado.motivoCancelamento || null,
+                canceladoPorAdminId: pedidoAtualizado.canceladoPorAdminId ?? null,
+                dataCancelamento: pedidoAtualizado.dataCancelamento || null,
                 createdAt: pedidoAtualizado.createdAt,
                 userId: pedidoAtualizado.userId,
                 ...(0, notaFiscalController_1.formatarPedidoFiscal)(pedidoAtualizado),
@@ -1287,6 +1316,7 @@ exports.pedidoController = {
             const identificacaoMp = resolverIdentificacaoMercadoPago(isCnpj, documentoLimpo);
             const expiracaoPixDate = new Date(Date.now() + 15 * 60 * 1000);
             const paymentBody = {
+                external_reference: pedido.id,
                 transaction_amount: Number(pedido.valorTotal),
                 description: `Refazendo pagamento Pedido #${pedido.id.slice(0, 8)}`,
                 notification_url: `${BACKEND_URL}/api/webhooks/mercadopago`,
@@ -1338,7 +1368,9 @@ exports.pedidoController = {
         }
         catch (error) {
             console.error('Erro ao atualizar pagamento:', error);
-            return res.status(500).json({ message: 'Erro ao processar pagamento.', error: error.message });
+            return res
+                .status(500)
+                .json({ message: 'Erro ao processar pagamento.', error: error.message });
         }
     },
 };

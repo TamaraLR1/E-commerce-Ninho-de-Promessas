@@ -321,6 +321,8 @@ model Endereco {
 enum StatusPedido {
   PENDENTE
   PAGO
+  ESTORNO_PARCIAL
+  PAGO_APOS_EXPIRACAO
   EM_SEPARACAO
   RECUSADO
   CANCELADO
@@ -349,9 +351,13 @@ model Pedido {
   larguraCaixa     Float? @default(16.0) // em cm
   comprimentoCaixa Float? @default(24.0) // em cm
 
-  // Integração com Mercado Pago
-  metodoPagamento String? // Ex: "credit_card", "pix", "ticket"
-  mpPaymentId     String? // ID do pagamento retornado pelo Mercado Pago
+  // Integração com Mercado Pago e Cancelamento/Estorno
+  metodoPagamento     String?   // Ex: "credit_card", "pix", "ticket"
+  mpPaymentId         String?   // ID do pagamento retornado pelo Mercado Pago
+  mpRefundId          String?   // ID do estorno / refund no Mercado Pago
+  motivoCancelamento  String?   @db.Text
+  canceladoPorAdminId Int?
+  dataCancelamento    DateTime?
 
   // Integração com Bling / NF-e
   blingNfeId      BigInt?
@@ -389,7 +395,7 @@ model Pedido {
   enderecoFiscal   Endereco? @relation("PedidoFiscal", fields: [enderecoFiscalId], references: [id], onDelete: SetNull)
 
   itens ItemPedido[]
-  
+
   // Histórico de status do pedido
   historicoStatus HistoricoStatusPedido[]
 

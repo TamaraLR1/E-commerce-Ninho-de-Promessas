@@ -38,6 +38,7 @@ function extrairAdminId(req: Request): number | null {
 }
 
 function emitirEventoNotaFiscal(req: Request, pedido: any) {
+  if (!pedido) return formatarPedidoFiscal(pedido);
   const fiscal = formatarPedidoFiscal(pedido);
   const payload = {
     pedidoId: pedido.id,
@@ -78,7 +79,7 @@ export const notaFiscalController = {
         error?.response?.data || error.message
       );
       return res.status(500).json({
-        message: 'Erro interno ao concluir autorização com o Bling.',
+        message: error?.message || 'Erro interno ao concluir autorização com o Bling.',
       });
     }
   },
@@ -100,25 +101,24 @@ export const notaFiscalController = {
       const { jaEmitida, enfileirada, pedido } =
         await enfileirarNfeDoPedido(pedidoId);
 
-      if (adminId) {
+      if (adminId && enfileirada) {
         await prisma.logAtividade.create({
           data: {
             adminId,
-            acao: jaEmitida
-              ? `Consultou NF-e já autorizada do pedido #${pedido.numeroPedido}`
-              : `Enfileirou emissão de NF-e do pedido #${pedido.numeroPedido}`,
+            acao: `Enfileirou emissão de NF-e do pedido #${pedido.numeroPedido}`,
           },
         });
       }
 
-      const fiscal = emitirEventoNotaFiscal(req, pedido);
-
-      const statusHttp = jaEmitida ? 200 : 202;
+      const fiscal = formatarPedidoFiscal(pedido);
+      const statusHttp = jaEmitida ? 200 : enfileirada ? 202 : 200;
 
       return res.status(statusHttp).json({
         message: jaEmitida
           ? 'Nota fiscal já estava autorizada para este pedido.'
-          : 'Pedido adicionado à fila de emissão de NF-e.',
+          : enfileirada
+            ? 'Pedido adicionado à fila de emissão de NF-e.'
+            : 'Pedido já se encontra na fila ou em processamento de NF-e.',
         jaEmitida,
         enfileirada,
         fiscal,
@@ -150,7 +150,7 @@ export const notaFiscalController = {
 
       const { totalEnfileirados } = await enfileirarNfeEmLote(pedidoIds);
 
-      if (adminId) {
+      if (adminId && totalEnfileirados > 0) {
         await prisma.logAtividade.create({
           data: {
             adminId,
@@ -162,10 +162,6 @@ export const notaFiscalController = {
       const pedidosAtualizados = await prisma.pedido.findMany({
         where: { id: { in: pedidoIds } },
       });
-
-      for (const pedido of pedidosAtualizados) {
-        emitirEventoNotaFiscal(req, pedido);
-      }
 
       return res.status(202).json({
         message: `${totalEnfileirados} pedido(s) adicionado(s) à fila de emissão de NF-e.`,

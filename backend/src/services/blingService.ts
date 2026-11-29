@@ -3,10 +3,11 @@ import { prisma } from '../lib/prisma';
 import { getIO } from '../socket';
 import { IndicadorIE } from '@prisma/client';
 import { limparDocumento, validarCnpjAlfanumerico } from '../utils/documento';
+import { processarFilaNfe } from '../jobs/nfeFilaWorker';
 
 const BLING_API_URL = 'https://api.bling.com.br/Api/v3';
-const BLING_CLIENT_ID = process.env.BLING_CLIENT_ID!;
-const BLING_CLIENT_SECRET = process.env.BLING_CLIENT_SECRET!;
+const BLING_CLIENT_ID = process.env.BLING_CLIENT_ID || '';
+const BLING_CLIENT_SECRET = process.env.BLING_CLIENT_SECRET || '';
 
 const BLING_NATUREZA_NAO_CONTRIBUINTE_ID = process.env
   .BLING_NATUREZA_NAO_CONTRIBUINTE_ID
@@ -24,13 +25,7 @@ const BLING_NATUREZA_PJ_ISENTO_ID = process.env.BLING_NATUREZA_PJ_ISENTO_ID
   ? Number(process.env.BLING_NATUREZA_PJ_ISENTO_ID)
   : BLING_NATUREZA_NAO_CONTRIBUINTE_ID;
 
-const MAX_TENTATIVAS_TRANSITORIAS = 3;
-
 let refreshPromise: Promise<string> | null = null;
-let filaEmExecucao = false;
-let workerIniciado = false;
-const tentativasPorPedido = new Map<string, number>();
-
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function validarCpf(cpf: string): boolean {
@@ -54,7 +49,7 @@ function validarCpf(cpf: string): boolean {
   return resto === parseInt(limpo.substring(10, 11), 10);
 }
 
-function validarPreRequisitosFiscais(pedido: any): string | null {
+export function validarPreRequisitosFiscais(pedido: any): string | null {
   if (!pedido) return 'Pedido não encontrado para emissão de NF-e.';
 
   if (pedido.status !== 'PAGO') {
@@ -73,20 +68,22 @@ function validarPreRequisitosFiscais(pedido: any): string | null {
 
   const end = pedido.enderecoFiscal || pedido.endereco;
   const cepLimpo = end?.cep ? limparDocumento(end.cep) : '';
-  const rua = end?.rua ? String(end.rua).trim() : '';
+  const rua = end?.rua || end?.logradouro ? String(end.rua || end.logradouro).trim() : '';
+  const numero = end?.numero ? String(end.numero).trim() : '';
   const bairro = end?.bairro ? String(end.bairro).trim() : '';
   const cidade = end?.cidade ? String(end.cidade).trim() : '';
-  const uf = end?.estado ? String(end.estado).trim().toUpperCase() : '';
+  const uf = end?.estado || end?.uf ? String(end.estado || end.uf).trim().toUpperCase() : '';
 
   if (
     !end ||
     cepLimpo.length !== 8 ||
     !rua ||
+    !numero ||
     !bairro ||
     !cidade ||
     uf.length !== 2
   ) {
-    return 'Endereço completo (CEP, rua, bairro, cidade e UF) é obrigatório para emitir NF-e.';
+    return 'Endereço completo (CEP, logradouro, número, bairro, cidade e UF) é obrigatório para emitir NF-e.';
   }
 
   const itens = Array.isArray(pedido.itens) ? pedido.itens : [];
@@ -132,7 +129,7 @@ function emitirEventoSocketNotaFiscal(pedido: any) {
   io.emit('notaFiscalAtualizada', payload);
 }
 
-function isErroTransitorioBling(error: any): boolean {
+export function isErroTransitorioBling(error: any): boolean {
   const status = error?.response?.status;
   const code = error?.code;
   return (
@@ -178,6 +175,11 @@ async function executarComRetryBling<T>(
 }
 
 function getBasicAuthHeader(): string {
+  if (!BLING_CLIENT_ID || !BLING_CLIENT_SECRET) {
+    throw new Error(
+      'BLING_CLIENT_ID ou BLING_CLIENT_SECRET não configurados nas variáveis de ambiente.'
+    );
+  }
   const credentials = Buffer.from(
     `${BLING_CLIENT_ID}:${BLING_CLIENT_SECRET}`
   ).toString('base64');
@@ -187,7 +189,7 @@ function getBasicAuthHeader(): string {
 function mapIndicadorIE(indicador?: IndicadorIE | null): number {
   if (indicador === 'CONTRIBUINTE') return 1;
   if (indicador === 'ISENTO') return 2;
-  return 9; // NAO_CONTRIBUINTE
+  return 9;
 }
 
 export async function trocarCodePorToken(code: string) {
@@ -302,10 +304,8 @@ export async function sincronizarNfeNoPedido(
   let nfeStatus = 'PROCESSANDO';
   if (nfeData?.chaveAcesso) {
     nfeStatus = 'AUTORIZADA';
-    tentativasPorPedido.delete(pedidoId);
   } else if (nfeData?.situacao === 7 || nfeData?.situacao === 'REJEITADA') {
     nfeStatus = 'REJEITADA';
-    tentativasPorPedido.delete(pedidoId);
   }
 
   const atualizado = await prisma.pedido.update({
@@ -359,8 +359,6 @@ export async function enfileirarNfeDoPedido(pedidoId: string) {
     return { jaEmitida: false, enfileirada: false, pedido };
   }
 
-  tentativasPorPedido.delete(pedidoId);
-
   const atualizado = await prisma.pedido.update({
     where: { id: pedidoId },
     data: {
@@ -378,10 +376,6 @@ export async function enfileirarNfeDoPedido(pedidoId: string) {
 export async function enfileirarNfeEmLote(pedidoIds: string[]) {
   const unicos = Array.from(new Set(pedidoIds.filter(Boolean)));
   if (unicos.length === 0) return { totalEnfileirados: 0 };
-
-  for (const id of unicos) {
-    tentativasPorPedido.delete(id);
-  }
 
   const result = await prisma.pedido.updateMany({
     where: {
@@ -447,7 +441,6 @@ export async function emitirNfeDoPedido(pedidoId: string) {
   }
 
   if (pedido.nfeStatus === 'AUTORIZADA' && pedido.chaveAcessoNfe) {
-    tentativasPorPedido.delete(pedido.id);
     return {
       jaEmitida: true,
       pedido,
@@ -456,34 +449,26 @@ export async function emitirNfeDoPedido(pedidoId: string) {
 
   const erroPreRequisito = validarPreRequisitosFiscais(pedido);
   if (erroPreRequisito) {
-    tentativasPorPedido.delete(pedido.id);
-    const bloqueado = await prisma.pedido.update({
-      where: { id: pedido.id },
-      data: {
-        nfeStatus: 'REJEITADA',
-        nfeErroMensagem: erroPreRequisito,
-      },
-    });
-    emitirEventoSocketNotaFiscal(bloqueado);
     throw new Error(erroPreRequisito);
   }
 
-  try {
-    const token = await getValidBlingToken();
-    const headers = {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    };
+  const token = await getValidBlingToken();
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
 
+  let blingNfeId = pedido.blingNfeId;
+
+  // Idempotência: só cria a NF-e no Bling se ainda não houver blingNfeId salvo
+  if (!blingNfeId) {
     const end = (pedido.enderecoFiscal || pedido.endereco)!;
     const documento = limparDocumento(pedido.clienteCpf);
     const ieLimpa = limparDocumento(pedido.clienteInscricaoEstadual);
     const isPJ = pedido.tipoFaturamento === 'PJ' || documento.length === 14;
     const indicadorIE = isPJ ? mapIndicadorIE(pedido.clienteIndicadorIE) : 9;
-
-    const isPjContribuinte =
-      isPJ && indicadorIE === 1 && Boolean(ieLimpa);
+    const isPjContribuinte = isPJ && indicadorIE === 1 && Boolean(ieLimpa);
 
     let naturezaOperacaoId = BLING_NATUREZA_NAO_CONTRIBUINTE_ID;
     if (isPjContribuinte) {
@@ -491,6 +476,8 @@ export async function emitirNfeDoPedido(pedidoId: string) {
     } else if (isPJ && indicadorIE === 2) {
       naturezaOperacaoId = BLING_NATUREZA_PJ_ISENTO_ID;
     }
+
+    const ibgeLimpo = end.codigoIbge ? limparDocumento(end.codigoIbge) : '';
 
     const contatoPayload: Record<string, any> = {
       nome: pedido.clienteNome,
@@ -507,6 +494,7 @@ export async function emitirNfeDoPedido(pedidoId: string) {
         cep: limparDocumento(end.cep),
         municipio: end.cidade,
         uf: String(end.estado || '').trim().toUpperCase(),
+        ...(ibgeLimpo.length === 7 ? { codigoMunicipio: ibgeLimpo } : {}),
       },
     };
 
@@ -524,6 +512,8 @@ export async function emitirNfeDoPedido(pedidoId: string) {
         ? `${item.nomeProduto} - ${detalhesTexto}`
         : item.nomeProduto;
 
+      const ncmItem = limparDocumento((item.produto as any)?.ncm);
+
       return {
         codigo: item.produtoId.slice(0, 20),
         descricao: descricaoItem.slice(0, 120),
@@ -532,8 +522,7 @@ export async function emitirNfeDoPedido(pedidoId: string) {
         valor: Number(item.precoUnitario),
         tipo: 'P',
         origem: Number((item.produto as any)?.origem ?? 0),
-        classificacaoFiscal:
-          limparDocumento((item.produto as any)?.ncm) || '61112000',
+        classificacaoFiscal: ncmItem.length === 8 ? ncmItem : '61112000',
         ...(detalhesTexto ? { informacoesAdicionais: detalhesTexto } : {}),
       };
     });
@@ -563,8 +552,8 @@ export async function emitirNfeDoPedido(pedidoId: string) {
           {
             quantidade: 1,
             especie: 'CAIXA',
-            pesoBruto: Number((pedido as any).pesoTotal ?? 0.3),
-            pesoLiquido: Number((pedido as any).pesoTotal ?? 0.3),
+            pesoBruto: Number(pedido.pesoTotal ?? 0.3),
+            pesoLiquido: Number(pedido.pesoTotal ?? 0.3),
           },
         ],
       },
@@ -575,176 +564,36 @@ export async function emitirNfeDoPedido(pedidoId: string) {
       axios.post(`${BLING_API_URL}/nfe`, nfePayload, { headers })
     );
 
-    const blingNfeId = createRes.data?.data?.id;
-    if (!blingNfeId) {
+    const novoId = createRes.data?.data?.id;
+    if (!novoId) {
       throw new Error('Bling não retornou o ID da NF-e criada.');
     }
+
+    blingNfeId = BigInt(novoId);
 
     const emProcessamento = await prisma.pedido.update({
       where: { id: pedido.id },
       data: {
-        blingNfeId: BigInt(blingNfeId),
+        blingNfeId,
         nfeStatus: 'PROCESSANDO',
         nfeErroMensagem: null,
       },
     });
     emitirEventoSocketNotaFiscal(emProcessamento);
-
-    await sleep(400);
-
-    await executarComRetryBling(() =>
-      axios.post(`${BLING_API_URL}/nfe/${blingNfeId}/enviar`, {}, { headers })
-    );
-
-    await sleep(600);
-
-    const pedidoAtualizado = await sincronizarNfeNoPedido(pedido.id, blingNfeId);
-    tentativasPorPedido.delete(pedido.id);
-
-    return {
-      jaEmitida: false,
-      pedido: pedidoAtualizado,
-    };
-  } catch (error: any) {
-    const detalhesBling =
-      error?.response?.data?.error?.fields ||
-      error?.response?.data?.error?.description ||
-      error?.response?.data ||
-      error.message;
-
-    const mensagemFormatada =
-      typeof detalhesBling === 'string'
-        ? detalhesBling
-        : JSON.stringify(detalhesBling);
-
-    if (isErroTransitorioBling(error)) {
-      const tentativaAtual = (tentativasPorPedido.get(pedido.id) || 0) + 1;
-
-      if (tentativaAtual < MAX_TENTATIVAS_TRANSITORIAS) {
-        tentativasPorPedido.set(pedido.id, tentativaAtual);
-        console.warn(
-          `[Bling NF-e] Erro transitório no pedido #${pedido.numeroPedido} (tentativa ${tentativaAtual}/${MAX_TENTATIVAS_TRANSITORIAS}). Mantendo em FILA.`
-        );
-        const emFila = await prisma.pedido.update({
-          where: { id: pedido.id },
-          data: {
-            nfeStatus: 'FILA',
-            nfeErroMensagem: `Tentativa ${tentativaAtual}/${MAX_TENTATIVAS_TRANSITORIAS} adiada por instabilidade temporária: ${mensagemFormatada}`,
-          },
-        });
-        emitirEventoSocketNotaFiscal(emFila);
-        throw error;
-      }
-
-      tentativasPorPedido.delete(pedido.id);
-      const mensagemLimite = `Limite de ${MAX_TENTATIVAS_TRANSITORIAS} tentativas transitórias atingido: ${mensagemFormatada}`;
-      console.error(
-        `[Bling NF-e] ${mensagemLimite} no pedido #${pedido.numeroPedido}`
-      );
-      const rejeitadoLimite = await prisma.pedido.update({
-        where: { id: pedido.id },
-        data: {
-          nfeStatus: 'REJEITADA',
-          nfeErroMensagem: mensagemLimite,
-        },
-      });
-      emitirEventoSocketNotaFiscal(rejeitadoLimite);
-      throw error;
-    }
-
-    tentativasPorPedido.delete(pedido.id);
-    console.error(
-      `[Bling NF-e] Erro no pedido #${pedido.numeroPedido}:`,
-      mensagemFormatada
-    );
-
-    const rejeitado = await prisma.pedido.update({
-      where: { id: pedido.id },
-      data: {
-        nfeStatus: 'REJEITADA',
-        nfeErroMensagem: mensagemFormatada,
-      },
-    });
-    emitirEventoSocketNotaFiscal(rejeitado);
-
-    throw error;
   }
-}
 
-export async function processarFilaNfe(): Promise<void> {
-  if (filaEmExecucao) return;
-  filaEmExecucao = true;
+  await sleep(400);
 
-  try {
-    while (true) {
-      const proximo = await prisma.pedido.findFirst({
-        where: { nfeStatus: 'FILA' },
-        orderBy: { updatedAt: 'asc' },
-        select: { id: true, numeroPedido: true },
-      });
+  await executarComRetryBling(() =>
+    axios.post(`${BLING_API_URL}/nfe/${blingNfeId}/enviar`, {}, { headers })
+  );
 
-      if (!proximo) break;
+  await sleep(600);
 
-      const reservou = await prisma.pedido.updateMany({
-        where: {
-          id: proximo.id,
-          nfeStatus: 'FILA',
-        },
-        data: { nfeStatus: 'PROCESSANDO' },
-      });
+  const pedidoAtualizado = await sincronizarNfeNoPedido(pedido.id, blingNfeId);
 
-      if (reservou.count === 0) {
-        continue;
-      }
-
-      const emProcessamento = await prisma.pedido.findUnique({
-        where: { id: proximo.id },
-      });
-      emitirEventoSocketNotaFiscal(emProcessamento);
-
-      try {
-        await emitirNfeDoPedido(proximo.id);
-      } catch (err: any) {
-        if (isErroTransitorioBling(err)) {
-          await sleep(5000);
-        }
-      }
-
-      await sleep(1200);
-    }
-  } finally {
-    filaEmExecucao = false;
-  }
-}
-
-export function iniciarWorkerFilaNfe() {
-  if (workerIniciado) return;
-  workerIniciado = true;
-
-  void processarFilaNfe();
-
-  setInterval(async () => {
-    try {
-      await processarFilaNfe();
-
-      const pendentesSync = await prisma.pedido.findMany({
-        where: {
-          nfeStatus: 'PROCESSANDO',
-          blingNfeId: { not: null },
-        },
-        take: 5,
-        orderBy: { updatedAt: 'asc' },
-        select: { id: true, blingNfeId: true },
-      });
-
-      for (const item of pendentesSync) {
-        if (item.blingNfeId) {
-          await sincronizarNfeNoPedido(item.id, item.blingNfeId);
-          await sleep(800);
-        }
-      }
-    } catch (error) {
-      console.error('[Worker Fila NF-e] Erro no ciclo periódico:', error);
-    }
-  }, 15000);
+  return {
+    jaEmitida: false,
+    pedido: pedidoAtualizado,
+  };
 }

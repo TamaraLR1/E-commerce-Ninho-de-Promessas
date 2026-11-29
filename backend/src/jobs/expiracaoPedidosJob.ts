@@ -3,6 +3,38 @@ import { prisma } from '../lib/prisma';
 import { getIO } from '../socket';
 import { StatusPedido } from '@prisma/client';
 
+async function devolverEstoqueItemExpirado(tx: any, item: any) {
+  const qtd = Number(item.quantidade || 0);
+  if (!item.produtoId || qtd <= 0) return;
+
+  let registro = await tx.produtoEstoque.findFirst({
+    where: {
+      produtoId: item.produtoId,
+      tamanhoId: item.tamanhoId ?? null,
+      corId: item.corId ?? null,
+    },
+  });
+
+  if (!registro && (item.tamanhoId || item.corId)) {
+    registro = await tx.produtoEstoque.findFirst({
+      where: {
+        produtoId: item.produtoId,
+        ...(item.tamanhoId ? { tamanhoId: item.tamanhoId } : {}),
+        ...(item.corId ? { corId: item.corId } : {}),
+      },
+    });
+  }
+
+  if (registro) {
+    await tx.produtoEstoque.update({
+      where: { id: registro.id },
+      data: {
+        estoque: { increment: qtd },
+      },
+    });
+  }
+}
+
 export function iniciarWorkerExpiracaoPedidos() {
   // Roda a cada 1 minuto para verificar reservas de estoque expiradas (15 min PIX / 48h Cartão)
   cron.schedule('* * * * *', async () => {
@@ -71,18 +103,7 @@ export function iniciarWorkerExpiracaoPedidos() {
           });
 
           for (const item of pedido.itens) {
-            if (item.produtoId && item.tamanhoId && item.corId && item.quantidade > 0) {
-              await tx.produtoEstoque.updateMany({
-                where: {
-                  produtoId: item.produtoId,
-                  tamanhoId: item.tamanhoId,
-                  corId: item.corId,
-                },
-                data: {
-                  estoque: { increment: item.quantidade },
-                },
-              });
-            }
+            await devolverEstoqueItemExpirado(tx, item);
           }
 
           return true;
@@ -99,7 +120,9 @@ export function iniciarWorkerExpiracaoPedidos() {
             io.emit('pedidoAtualizado', payloadEvento);
           }
 
-          console.log(`✅ Pedido ${pedido.id} (${regraLabel}) cancelado por expiração e estoque devolvido.`);
+          console.log(
+            `✅ Pedido ${pedido.id} (${regraLabel}) cancelado por expiração e estoque devolvido.`
+          );
         }
       }
 

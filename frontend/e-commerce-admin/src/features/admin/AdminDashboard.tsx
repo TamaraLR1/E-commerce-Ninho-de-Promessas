@@ -141,6 +141,8 @@ interface LogAtividade {
 interface ItemPedido {
   id: string;
   produtoId?: string;
+  corId?: string;
+  tamanhoId?: string;
   nomeProduto?: string;
   produtoNome?: string;
   corNome?: string;
@@ -178,12 +180,23 @@ interface Pedido {
   clienteCpf?: string;
   clienteIndicadorIE?: string | null;
   clienteInscricaoEstadual?: string | null;
-  status: 'PENDENTE' | 'PAGO' | 'EM_SEPARACAO' | 'ENVIADO' | 'ENTREGUE' | 'CANCELADO';
+  status:
+    | 'PENDENTE'
+    | 'PAGO'
+    | 'EM_SEPARACAO'
+    | 'ENVIADO'
+    | 'ENTREGUE'
+    | 'CANCELADO'
+    | 'PAGO_APOS_EXPIRACAO';
   total?: number;
   valorTotal?: number;
   freteValor?: number;
   valorFrete?: number;
   metodoPagamento?: string;
+  mpPaymentId?: string | null;
+  pagamentoId?: string | null;
+  valorEstornado?: number | null;
+  motivoCancelamento?: string | null;
   servicoFrete?: string;
   rastreioCodigo?: string;
   codigoRastreio?: string;
@@ -216,6 +229,34 @@ interface Pedido {
     data: string;
     observacao?: string;
   }>;
+}
+
+interface VerificacaoMpResultado {
+  paymentId: string;
+  status: string;
+  statusDetail?: string;
+  transactionAmount: number;
+  dateApproved?: string | null;
+  paymentMethodId?: string;
+  installments?: number;
+  confirmado: boolean;
+}
+
+interface ItemChecagemEstoque {
+  itemId?: string;
+  produtoId?: string;
+  nomeProduto: string;
+  corNome?: string;
+  tamanho?: string;
+  quantidadePedida: number;
+  estoqueAtual: number;
+  disponivel: boolean;
+  faltante: number;
+}
+
+interface ChecagemEstoqueResultado {
+  estoqueCompleto: boolean;
+  itens: ItemChecagemEstoque[];
 }
 
 interface ColorSizeConfig {
@@ -337,6 +378,26 @@ export const AdminDashboard: React.FC = () => {
   const [socketInstance, setSocketInstance] = useState<ReturnType<typeof ioClient> | null>(null);
   const [logsList, setLogsList] = useState<LogAtividade[]>([]);
   const [logSearchQuery, setLogSearchQuery] = useState('');
+
+  // Estados Bloco 3 — Tarefa 5 (Cancelamento com Estorno no Mercado Pago)
+  const [cancelRefundModalOpen, setCancelRefundModalOpen] = useState(false);
+  const [pedidoParaCancelar, setPedidoParaCancelar] = useState<Pedido | null>(null);
+  const [tipoEstorno, setTipoEstorno] = useState<'TOTAL' | 'PARCIAL'>('TOTAL');
+  const [valorEstornoParcial, setValorEstornoParcial] = useState<string>('');
+  const [motivoCancelamentoInput, setMotivoCancelamentoInput] = useState<string>('');
+  const [devolverAoEstoque, setDevolverAoEstoque] = useState<boolean>(true);
+  const [processandoEstorno, setProcessandoEstorno] = useState<boolean>(false);
+
+  // Estados Bloco 3 — Tarefa 7 (Pagamento Aprovado Após 48h)
+  const [verificandoMpLoading, setVerificandoMpLoading] = useState<boolean>(false);
+  const [resultadoVerificacaoMp, setResultadoVerificacaoMp] = useState<VerificacaoMpResultado | null>(null);
+  const [checandoEstoqueLoading, setChecandoEstoqueLoading] = useState<boolean>(false);
+  const [resultadoChecagemEstoque, setResultadoChecagemEstoque] = useState<ChecagemEstoqueResultado | null>(null);
+  const [confirmandoLiberacaoLoading, setConfirmandoLiberacaoLoading] = useState<boolean>(false);
+  const [modoAjusteItensPedido, setModoAjusteItensPedido] = useState<boolean>(false);
+  const [quantidadesAjustadas, setQuantidadesAjustadas] = useState<{ [itemId: string]: number }>({});
+  const [motivoAjustePedido, setMotivoAjustePedido] = useState<string>('');
+  const [salvandoAjustePedido, setSalvandoAjustePedido] = useState<boolean>(false);
 
   const [adminUser, setAdminUser] = useState<{ nome: string; email: string } | null>(null);
 
@@ -537,9 +598,44 @@ export const AdminDashboard: React.FC = () => {
       );
     };
 
+    const handlePedidoPagoAposExpiracao = (payload: {
+      pedidoId?: string;
+      codigoPedido?: string;
+      clienteNome?: string;
+      mensagem?: string;
+      pedido?: Pedido;
+    }) => {
+      carregarPedidos();
+      carregarLogsAtividade();
+      const codigo = payload?.codigoPedido || payload?.pedidoId?.slice(0, 8) || '';
+      alert(
+        payload?.mensagem ||
+          `🚨 ALERTA CRÍTICO: O pedido #${codigo} (${payload?.clienteNome || 'Cliente'}) teve pagamento aprovado no Mercado Pago APÓS expirar (> 48h). Verifique o estoque antes de liberar o envio!`
+      );
+    };
+
+    const handlePedidoAtualizado = (dados: { pedido?: Pedido; pedidoId?: string }) => {
+      if (dados?.pedido) {
+        const pedidoAtualizado = dados.pedido;
+        setPedidosList(prev =>
+          prev.map(p => (p.id === pedidoAtualizado.id ? pedidoAtualizado : p))
+        );
+        setSelectedOrderDetails(prev =>
+          prev && prev.id === pedidoAtualizado.id ? pedidoAtualizado : prev
+        );
+      } else if (dados?.pedidoId) {
+        carregarPedidos();
+      }
+    };
+
     socketInstance.on('notaFiscalAtualizada', handleNotaFiscalAtualizada);
+    socketInstance.on('pedidoPagoAposExpiracao', handlePedidoPagoAposExpiracao);
+    socketInstance.on('pedidoAtualizado', handlePedidoAtualizado);
+
     return () => {
       socketInstance.off('notaFiscalAtualizada', handleNotaFiscalAtualizada);
+      socketInstance.off('pedidoPagoAposExpiracao', handlePedidoPagoAposExpiracao);
+      socketInstance.off('pedidoAtualizado', handlePedidoAtualizado);
     };
   }, [socketInstance]);
 
@@ -667,6 +763,275 @@ export const AdminDashboard: React.FC = () => {
     } finally {
       setPedidosLoading(false);
     }
+  };
+
+  // ==========================================================================
+  // BLOCO 3 — TAREFA 5: CANCELAMENTO COM ESTORNO NO MERCADO PAGO
+  // ==========================================================================
+  const abrirModalCancelamentoEstorno = (pedido: Pedido) => {
+    const valorTotal = getValorTotalPedido(pedido);
+    const jaEstornado = Number(pedido.valorEstornado || 0);
+    const saldoDisponivel = Math.max(0, Number((valorTotal - jaEstornado).toFixed(2)));
+
+    setPedidoParaCancelar(pedido);
+    setTipoEstorno('TOTAL');
+    setValorEstornoParcial(saldoDisponivel.toFixed(2));
+    setMotivoCancelamentoInput('');
+    setDevolverAoEstoque(pedido.status !== 'PAGO_APOS_EXPIRACAO');
+    setCancelRefundModalOpen(true);
+  };
+
+  const fecharModalCancelamentoEstorno = () => {
+    setCancelRefundModalOpen(false);
+    setPedidoParaCancelar(null);
+    setMotivoCancelamentoInput('');
+    setValorEstornoParcial('');
+  };
+
+  const handleConfirmarCancelamentoComEstorno = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pedidoParaCancelar) return;
+
+    const motivoLimpo = motivoCancelamentoInput.trim();
+    if (!motivoLimpo) {
+      alert('Informe o motivo do cancelamento/estorno para registro na auditoria.');
+      return;
+    }
+
+    const totalPedido = getValorTotalPedido(pedidoParaCancelar);
+    const jaEstornado = Number(pedidoParaCancelar.valorEstornado || 0);
+    const maxEstornavel = Math.max(0, Number((totalPedido - jaEstornado).toFixed(2)));
+
+    let valorNumericoParcial: number | undefined = undefined;
+    if (tipoEstorno === 'PARCIAL') {
+      valorNumericoParcial = Number(String(valorEstornoParcial).replace(',', '.'));
+      if (isNaN(valorNumericoParcial) || valorNumericoParcial <= 0 || valorNumericoParcial > maxEstornavel) {
+        alert(`Informe um valor de estorno parcial válido entre R$ 0,01 e R$ ${maxEstornavel.toFixed(2)}.`);
+        return;
+      }
+    }
+
+    const confirmacao = window.confirm(
+      tipoEstorno === 'TOTAL'
+        ? `Confirma o CANCELAMENTO TOTAL do pedido #${pedidoParaCancelar.codigoPedido || pedidoParaCancelar.id.slice(0, 8)} com estorno de R$ ${maxEstornavel.toFixed(2)} no Mercado Pago?`
+        : `Confirma o ESTORNO PARCIAL de R$ ${valorNumericoParcial?.toFixed(2)} no Mercado Pago para este pedido?`
+    );
+    if (!confirmacao) return;
+
+    setProcessandoEstorno(true);
+    try {
+      const response = await adminFetch(`${API_URL}/pedidos/${pedidoParaCancelar.id}/cancelar-com-estorno`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tipoEstorno,
+          valorEstorno: tipoEstorno === 'PARCIAL' ? valorNumericoParcial : undefined,
+          motivo: motivoLimpo,
+          devolverEstoque: devolverAoEstoque,
+        }),
+      });
+
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.message || data?.error || 'Erro ao processar cancelamento/estorno.');
+      }
+
+      alert(data?.message || 'Estorno e cancelamento processados com sucesso!');
+      fecharModalCancelamentoEstorno();
+
+      await Promise.all([
+        carregarPedidos(),
+        carregarProdutos(),
+        carregarMovimentacoes(),
+        carregarDashboard(),
+        carregarLogsAtividade(),
+      ]);
+    } catch (err: any) {
+      if (err instanceof AdminSessionExpiredError) return;
+      alert(err.message || 'Erro ao comunicar com o servidor para estorno.');
+    } finally {
+      setProcessandoEstorno(false);
+    }
+  };
+
+  // ==========================================================================
+  // BLOCO 3 — TAREFA 7: PAGAMENTO TARDIO (> 48H) — CONFERÊNCIA, ESTOQUE E AJUSTE
+  // ==========================================================================
+  const abrirDetalhesPedido = (pedido: Pedido) => {
+    setSelectedOrderDetails(pedido);
+    setResultadoVerificacaoMp(null);
+    setResultadoChecagemEstoque(null);
+    setModoAjusteItensPedido(false);
+    setMotivoAjustePedido('');
+
+    const mapaQtd: { [itemId: string]: number } = {};
+    (pedido.itens || []).forEach(item => {
+      mapaQtd[item.id] = Number(item.quantidade) || 1;
+    });
+    setQuantidadesAjustadas(mapaQtd);
+
+    if (pedido.status === 'PAGO_APOS_EXPIRACAO') {
+      handleChecarEstoquePedidoTardio(pedido.id);
+    }
+  };
+
+  const handleConferirPagamentoMercadoPago = async (pedidoId: string) => {
+    setVerificandoMpLoading(true);
+    try {
+      const response = await adminFetch(`${API_URL}/pedidos/${pedidoId}/conferir-mercadopago`);
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.message || data?.error || 'Erro ao consultar pagamento no Mercado Pago.');
+      }
+      setResultadoVerificacaoMp(data);
+    } catch (err: any) {
+      if (err instanceof AdminSessionExpiredError) return;
+      alert(err.message || 'Erro ao verificar pagamento no Mercado Pago.');
+    } finally {
+      setVerificandoMpLoading(false);
+    }
+  };
+
+  const handleChecarEstoquePedidoTardio = async (pedidoId: string) => {
+    setChecandoEstoqueLoading(true);
+    try {
+      const response = await adminFetch(`${API_URL}/pedidos/${pedidoId}/checar-estoque`);
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.message || data?.error || 'Erro ao checar saldo de estoque.');
+      }
+      setResultadoChecagemEstoque(data);
+    } catch (err: any) {
+      if (err instanceof AdminSessionExpiredError) return;
+      alert(err.message || 'Erro ao verificar estoque atual dos itens.');
+    } finally {
+      setChecandoEstoqueLoading(false);
+    }
+  };
+
+  const handleConfirmarLiberarEnvioTardio = async (pedidoId: string) => {
+    if (
+      !window.confirm(
+        'Confirma que o pagamento está aprovado no Mercado Pago e deseja abater o estoque atual para liberar este pedido como PAGO?'
+      )
+    ) {
+      return;
+    }
+
+    setConfirmandoLiberacaoLoading(true);
+    try {
+      const response = await adminFetch(`${API_URL}/pedidos/${pedidoId}/confirmar-apos-expiracao`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.message || data?.error || 'Não foi possível confirmar e liberar o pedido.');
+      }
+
+      alert(data?.message || 'Estoque abatido e pedido liberado como PAGO!');
+      setResultadoChecagemEstoque(null);
+      setResultadoVerificacaoMp(null);
+
+      await Promise.all([
+        carregarPedidos(),
+        carregarProdutos(),
+        carregarMovimentacoes(),
+        carregarDashboard(),
+        carregarLogsAtividade(),
+      ]);
+    } catch (err: any) {
+      if (err instanceof AdminSessionExpiredError) return;
+      alert(err.message || 'Erro ao liberar pedido após expiração.');
+    } finally {
+      setConfirmandoLiberacaoLoading(false);
+    }
+  };
+
+  const handleSalvarAjusteItensEEstornoParcial = async (pedido: Pedido) => {
+    const itensAtualizados = (pedido.itens || []).map(item => ({
+      itemId: item.id,
+      produtoId: item.produtoId,
+      corId: item.corId,
+      tamanhoId: item.tamanhoId,
+      novaQuantidade: Math.max(0, Number(quantidadesAjustadas[item.id] ?? item.quantidade)),
+      precoUnitario: Number(item.precoUnitario),
+    }));
+
+    const totalItensMantidos = itensAtualizados.reduce(
+      (acc, it) => acc + it.novaQuantidade * it.precoUnitario,
+      0
+    );
+
+    if (totalItensMantidos <= 0) {
+      alert('Se todos os itens forem zerados, utilize o botão "Cancelar e Estornar 100% no MP".');
+      return;
+    }
+
+    const freteAtual = getFretePedido(pedido);
+    const novoTotalPedido = Number((totalItensMantidos + freteAtual).toFixed(2));
+    const totalOriginal = getValorTotalPedido(pedido);
+    const diferencaEstorno = Math.max(0, Number((totalOriginal - novoTotalPedido).toFixed(2)));
+
+    if (!motivoAjustePedido.trim()) {
+      alert('Descreva o motivo do ajuste (ex.: item esgotado após expiração, acordado com cliente no WhatsApp).');
+      return;
+    }
+
+    const msgConfirm =
+      diferencaEstorno > 0
+        ? `Confirma o ajuste do pedido para R$ ${novoTotalPedido.toFixed(2)}, abatendo o estoque dos itens mantidos e estornando R$ ${diferencaEstorno.toFixed(2)} no Mercado Pago?`
+        : `Confirma o ajuste dos itens e liberação do pedido como PAGO?`;
+
+    if (!window.confirm(msgConfirm)) return;
+
+    setSalvandoAjustePedido(true);
+    try {
+      const response = await adminFetch(`${API_URL}/pedidos/${pedido.id}/ajustar-itens`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          itens: itensAtualizados,
+          valorEstornoParcial: diferencaEstorno,
+          motivo: motivoAjustePedido.trim(),
+        }),
+      });
+
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.message || data?.error || 'Erro ao ajustar itens e estornar diferença.');
+      }
+
+      alert(data?.message || 'Pedido ajustado, diferença estornada no Mercado Pago e envio liberado!');
+      setModoAjusteItensPedido(false);
+      setMotivoAjustePedido('');
+
+      await Promise.all([
+        carregarPedidos(),
+        carregarProdutos(),
+        carregarMovimentacoes(),
+        carregarDashboard(),
+        carregarLogsAtividade(),
+      ]);
+    } catch (err: any) {
+      if (err instanceof AdminSessionExpiredError) return;
+      alert(err.message || 'Erro ao salvar ajuste do pedido.');
+    } finally {
+      setSalvandoAjustePedido(false);
+    }
+  };
+
+  const gerarLinkWhatsappCliente = (pedido: Pedido) => {
+    const foneBruto = pedido.clienteTelefone || pedido.clienteFone || '';
+    const digits = foneBruto.replace(/\D/g, '');
+    if (!digits) return null;
+    const numeroComDdi = digits.startsWith('55') ? digits : `55${digits}`;
+    const cod = pedido.codigoPedido || pedido.id.slice(0, 8);
+    const texto = encodeURIComponent(
+      `Olá, ${pedido.clienteNome || 'tudo bem'}! Aqui é da Ninho de Promessas. Recebemos a confirmação do pagamento do seu pedido #${cod} após o prazo de reserva de 48h e estamos entrando em contato para alinhar os itens do seu envio.`
+    );
+    return `https://wa.me/${numeroComDdi}?text=${texto}`;
   };
 
   const aplicarDadosFiscaisNoEstado = (pedidoId: string, fiscal: any) => {
@@ -814,6 +1179,18 @@ export const AdminDashboard: React.FC = () => {
   };
 
   const handleUpdateStatusPedido = async (pedidoId: string, novoStatus: Pedido['status']) => {
+    const pedidoAtual = pedidosList.find(p => p.id === pedidoId);
+
+    // Se o pedido já está PAGO (ou superior) e o admin escolheu CANCELADO no select, abre o fluxo completo de estorno no Mercado Pago
+    if (
+      novoStatus === 'CANCELADO' &&
+      pedidoAtual &&
+      ['PAGO', 'EM_SEPARACAO', 'ENVIADO', 'PAGO_APOS_EXPIRACAO'].includes(pedidoAtual.status)
+    ) {
+      abrirModalCancelamentoEstorno(pedidoAtual);
+      return;
+    }
+
     try {
       const response = await adminFetch(`${API_URL}/pedidos/${pedidoId}/status`, {
         method: 'PATCH',
@@ -1998,6 +2375,12 @@ export const AdminDashboard: React.FC = () => {
         return <span className={`${styles.orderStatusBadge} ${styles.statusEntregue}`}>✅ Entregue</span>;
       case 'CANCELADO':
         return <span className={`${styles.orderStatusBadge} ${styles.statusCancelado}`}>❌ Cancelado</span>;
+      case 'PAGO_APOS_EXPIRACAO':
+        return (
+          <span className={`${styles.orderStatusBadge} ${styles.statusPagoAposExpiracao}`}>
+            🚨 Pago Após 48h
+          </span>
+        );
       default:
         return <span className={styles.orderStatusBadge}>{status}</span>;
     }
@@ -2084,8 +2467,12 @@ export const AdminDashboard: React.FC = () => {
   };
 
   const totalVendasRealizadas = pedidosList
-    .filter(p => p.status !== 'CANCELADO' && p.status !== 'PENDENTE')
+    .filter(p => p.status !== 'CANCELADO' && p.status !== 'PENDENTE' && p.status !== 'PAGO_APOS_EXPIRACAO')
     .reduce((acc, p) => acc + getValorTotalPedido(p), 0);
+
+  const pedidosPagosAposExpiracaoCount = pedidosList.filter(
+    p => p.status === 'PAGO_APOS_EXPIRACAO'
+  ).length;
 
   const ltvTotalCrm = clientesCrmList.reduce((acc, c) => acc + Number(c.ltv || 0), 0);
 
@@ -2117,7 +2504,14 @@ export const AdminDashboard: React.FC = () => {
             <div className={`${styles.navItem} ${activeTab === 'dashboard' ? styles.active : ''}`} onClick={() => { setActiveTab('dashboard'); setIsMenuOpen(false); }}>📊 Dashboard</div>
             <div className={`${styles.navItem} ${activeTab === 'relatorio-vendas' ? styles.active : ''}`} onClick={() => { setActiveTab('relatorio-vendas'); setIsMenuOpen(false); }}>📈 Relatório de Vendas</div>
             <div className={`${styles.navItem} ${activeTab === 'clientes' ? styles.active : ''}`} onClick={() => { setActiveTab('clientes'); setIsMenuOpen(false); }}>👥 Clientes (CRM) ({clientesCrmList.length})</div>
-            <div className={`${styles.navItem} ${activeTab === 'pedidos' ? styles.active : ''}`} onClick={() => { setActiveTab('pedidos'); setIsMenuOpen(false); }}>🛍️ Gerenciador de Pedidos ({pedidosList.length})</div>
+            <div className={`${styles.navItem} ${activeTab === 'pedidos' ? styles.active : ''}`} onClick={() => { setActiveTab('pedidos'); setIsMenuOpen(false); }}>
+              🛍️ Gerenciador de Pedidos ({pedidosList.length})
+              {pedidosPagosAposExpiracaoCount > 0 && (
+                <span style={{ marginLeft: '6px', backgroundColor: '#dc2626', color: '#fff', borderRadius: '999px', padding: '1px 7px', fontSize: '0.72rem', fontWeight: 800 }}>
+                  🚨 {pedidosPagosAposExpiracaoCount}
+                </span>
+              )}
+            </div>
             <div
               className={`${styles.navItem} ${activeTab === 'cadastro' && !editingProductId ? styles.active : ''}`}
               onClick={() => {
@@ -2571,6 +2965,32 @@ export const AdminDashboard: React.FC = () => {
                 </div>
               </div>
 
+              {pedidosPagosAposExpiracaoCount > 0 && (
+                <div className={styles.latePaymentBanner}>
+                  <div className={styles.latePaymentBannerContent}>
+                    <span className={styles.latePaymentBannerTitle}>
+                      🚨 ALERTA CRÍTICO: {pedidosPagosAposExpiracaoCount} pedido(s) pago(s) após expiração (&gt; 48h)
+                    </span>
+                    <span className={styles.latePaymentBannerText}>
+                      O Mercado Pago aprovou o pagamento depois que a reserva de estoque expirou. Confira o pagamento e o saldo atual antes de liberar o envio.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className={styles.btnCriticalFilter}
+                    onClick={() =>
+                      setPedidoStatusFilter(prev =>
+                        prev === 'PAGO_APOS_EXPIRACAO' ? 'todos' : 'PAGO_APOS_EXPIRACAO'
+                      )
+                    }
+                  >
+                    {pedidoStatusFilter === 'PAGO_APOS_EXPIRACAO'
+                      ? 'Mostrar Todos os Pedidos'
+                      : 'Filtrar Críticos Agora'}
+                  </button>
+                </div>
+              )}
+
               <div className={styles.orderSummaryCards} style={{ marginTop: '20px' }}>
                 <div className={styles.orderSummaryCard}>
                   <span className={styles.orderSummaryLabel}>Total de Pedidos</span>
@@ -2611,6 +3031,7 @@ export const AdminDashboard: React.FC = () => {
                   className={styles.listSelectDropdown}
                 >
                   <option value="todos">👁️ Todos os Status</option>
+                  <option value="PAGO_APOS_EXPIRACAO">🚨 Pago Após 48h (Crítico)</option>
                   <option value="PENDENTE">⏳ Pendentes</option>
                   <option value="PAGO">💳 Pagos</option>
                   <option value="EM_SEPARACAO">📦 Em Separação</option>
@@ -2688,9 +3109,13 @@ export const AdminDashboard: React.FC = () => {
                         const isPJ = pedido.tipoFaturamento === 'PJ';
                         const docFormatado = formatarDocumentoAdmin(pedido.cpf || pedido.clienteCpf, pedido.tipoFaturamento);
                         const estaSelecionado = pedidosSelecionados.includes(pedido.id);
+                        const podeEstornar = ['PAGO', 'EM_SEPARACAO', 'ENVIADO', 'PAGO_APOS_EXPIRACAO'].includes(pedido.status);
 
                         return (
-                          <tr key={pedido.id}>
+                          <tr
+                            key={pedido.id}
+                            style={pedido.status === 'PAGO_APOS_EXPIRACAO' ? { backgroundColor: '#fef2f2' } : undefined}
+                          >
                             <td>
                               <input
                                 type="checkbox"
@@ -2731,6 +3156,11 @@ export const AdminDashboard: React.FC = () => {
                             </td>
                             <td>
                               <strong style={{ color: '#0f172a', whiteSpace: 'nowrap' }}>R$ {valorTotal.toFixed(2)}</strong>
+                              {Number(pedido.valorEstornado || 0) > 0 && (
+                                <span style={{ display: 'block', fontSize: '0.72rem', color: '#b91c1c', fontWeight: 700 }}>
+                                  Estornado: R$ {Number(pedido.valorEstornado).toFixed(2)}
+                                </span>
+                              )}
                             </td>
                             <td>
                               {renderBadgeStatusPedido(pedido.status)}
@@ -2744,6 +3174,9 @@ export const AdminDashboard: React.FC = () => {
                                 onChange={(e) => handleUpdateStatusPedido(pedido.id, e.target.value as Pedido['status'])}
                                 className={styles.orderSelectStatus}
                               >
+                                {pedido.status === 'PAGO_APOS_EXPIRACAO' && (
+                                  <option value="PAGO_APOS_EXPIRACAO">🚨 Pago Após 48h</option>
+                                )}
                                 <option value="PENDENTE">Pendente</option>
                                 <option value="PAGO">Pago</option>
                                 <option value="EM_SEPARACAO">Em Separação</option>
@@ -2753,13 +3186,25 @@ export const AdminDashboard: React.FC = () => {
                               </select>
                             </td>
                             <td>
-                              <button
-                                type="button"
-                                className={styles.btnEditTable}
-                                onClick={() => setSelectedOrderDetails(pedido)}
-                              >
-                                👁️ Ver Detalhes
-                              </button>
+                              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                                <button
+                                  type="button"
+                                  className={styles.btnEditTable}
+                                  onClick={() => abrirDetalhesPedido(pedido)}
+                                >
+                                  👁️ Ver Detalhes
+                                </button>
+                                {podeEstornar && (
+                                  <button
+                                    type="button"
+                                    className={styles.btnDeleteTable}
+                                    onClick={() => abrirModalCancelamentoEstorno(pedido)}
+                                    title="Cancelar pedido e realizar estorno no Mercado Pago"
+                                  >
+                                    💸 Estornar
+                                  </button>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         );
@@ -2787,10 +3232,251 @@ export const AdminDashboard: React.FC = () => {
                     <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexShrink: 0, flexWrap: 'wrap' }}>
                       {renderBadgeStatusPedido(selectedOrderDetails.status)}
                       {renderBadgeStatusNfe(selectedOrderDetails)}
+                      {['PAGO', 'EM_SEPARACAO', 'ENVIADO', 'PAGO_APOS_EXPIRACAO'].includes(selectedOrderDetails.status) && (
+                        <button
+                          type="button"
+                          className={styles.btnRefundDanger}
+                          onClick={() => abrirModalCancelamentoEstorno(selectedOrderDetails)}
+                        >
+                          ❌ Cancelar / Estornar no MP
+                        </button>
+                      )}
                     </div>
                   </div>
 
                   <div className={styles.orderDetailsGrid}>
+
+                    {/* ============================================================
+                        TAREFA 7: RESOLUÇÃO DE PAGAMENTO APROVADO APÓS EXPIRAÇÃO (> 48H)
+                       ============================================================ */}
+                    {selectedOrderDetails.status === 'PAGO_APOS_EXPIRACAO' && (
+                      <div className={styles.criticalResolutionBox}>
+                        <div className={styles.criticalResolutionHeader}>
+                          <h4 className={styles.criticalResolutionTitle}>
+                            🚨 Pagamento Aprovado Após Expiração (&gt; 48h) — Conferência Obrigatória
+                          </h4>
+                          {(() => {
+                            const linkWpp = gerarLinkWhatsappCliente(selectedOrderDetails);
+                            return linkWpp ? (
+                              <a
+                                href={linkWpp}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className={styles.btnWhatsappClient}
+                              >
+                                💬 Falar com Cliente no WhatsApp
+                              </a>
+                            ) : null;
+                          })()}
+                        </div>
+
+                        <p style={{ fontSize: '0.84rem', color: '#7f1d1d', marginTop: 0, marginBottom: '12px' }}>
+                          Este pedido havia sido cancelado automaticamente após 48h, mas o Mercado Pago notificou pagamento aprovado. Confira o pagamento na API do MP e o saldo atual de estoque antes de liberar o envio.
+                        </p>
+
+                        <div className={styles.criticalActionsToolbar}>
+                          <button
+                            type="button"
+                            className={styles.btnSecondary}
+                            disabled={verificandoMpLoading}
+                            onClick={() => handleConferirPagamentoMercadoPago(selectedOrderDetails.id)}
+                          >
+                            {verificandoMpLoading ? '⏳ Consultando MP...' : '🔍 1. Conferir Pagamento no Mercado Pago'}
+                          </button>
+
+                          <button
+                            type="button"
+                            className={styles.btnSecondary}
+                            disabled={checandoEstoqueLoading}
+                            onClick={() => handleChecarEstoquePedidoTardio(selectedOrderDetails.id)}
+                          >
+                            {checandoEstoqueLoading ? '⏳ Checando Estoque...' : '📦 2. Checar Saldo no Estoque Atual'}
+                          </button>
+
+                          <button
+                            type="button"
+                            className={styles.btnSuccess}
+                            style={{ padding: '8px 14px', fontSize: '0.82rem' }}
+                            disabled={
+                              confirmandoLiberacaoLoading ||
+                              (resultadoChecagemEstoque !== null && !resultadoChecagemEstoque.estoqueCompleto)
+                            }
+                            onClick={() => handleConfirmarLiberarEnvioTardio(selectedOrderDetails.id)}
+                          >
+                            {confirmandoLiberacaoLoading
+                              ? '⏳ Liberando...'
+                              : '✅ 3. Confirmar e Liberar Envio'}
+                          </button>
+
+                          <button
+                            type="button"
+                            className={styles.btnEditTable}
+                            style={{ flex: 'none', padding: '8px 14px', fontSize: '0.82rem' }}
+                            onClick={() => setModoAjusteItensPedido(prev => !prev)}
+                          >
+                            {modoAjusteItensPedido ? 'Fechar Ajuste de Itens' : '✏️ Ajustar Itens + Estorno Parcial'}
+                          </button>
+
+                          <button
+                            type="button"
+                            className={styles.btnRefundDanger}
+                            onClick={() => abrirModalCancelamentoEstorno(selectedOrderDetails)}
+                          >
+                            ❌ Cancelar e Estornar 100% no MP
+                          </button>
+                        </div>
+
+                        {resultadoVerificacaoMp && (
+                          <div className={styles.mpVerificationCard}>
+                            <strong>💳 Retorno Real da API Mercado Pago:</strong>
+                            <div style={{ marginTop: '6px', display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
+                              <span>ID Pagamento: <code>{resultadoVerificacaoMp.paymentId}</code></span>
+                              <span>Status MP: <strong>{resultadoVerificacaoMp.status.toUpperCase()}</strong></span>
+                              <span>Valor Pago: <strong>R$ {Number(resultadoVerificacaoMp.transactionAmount || 0).toFixed(2)}</strong></span>
+                              {resultadoVerificacaoMp.paymentMethodId && (
+                                <span>Meio: <strong>{resultadoVerificacaoMp.paymentMethodId.toUpperCase()}</strong></span>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                        {resultadoChecagemEstoque && (
+                          <div>
+                            <strong style={{ fontSize: '0.85rem', color: resultadoChecagemEstoque.estoqueCompleto ? '#166534' : '#9f1239' }}>
+                              {resultadoChecagemEstoque.estoqueCompleto
+                                ? '✅ Estoque completo disponível! Você já pode clicar em "Confirmar e Liberar Envio".'
+                                : '⚠️ Atenção: Um ou mais itens esgotaram após a expiração! Fale com a cliente no WhatsApp para ajustar o pedido ou estornar.'}
+                            </strong>
+
+                            <div className={styles.stockCheckList}>
+                              {resultadoChecagemEstoque.itens.map((it, i) => (
+                                <div
+                                  key={it.itemId || i}
+                                  className={it.disponivel ? styles.stockCheckItemOk : styles.stockCheckItemMissing}
+                                >
+                                  <div>
+                                    <strong>{it.nomeProduto}</strong>
+                                    {it.corNome || it.tamanho ? (
+                                      <span> ({it.corNome || 'Padrão'} / {it.tamanho || 'Único'})</span>
+                                    ) : null}
+                                  </div>
+                                  <div>
+                                    Pedido: <strong>{it.quantidadePedida} un</strong> | Saldo Atual: <strong>{it.estoqueAtual} un</strong>{' '}
+                                    {it.disponivel ? '✅ OK' : `❌ Faltam ${it.faltante} un`}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {modoAjusteItensPedido && (
+                          <div className={styles.adjustOrderBox}>
+                            <strong style={{ display: 'block', marginBottom: '8px', color: '#0f172a', fontSize: '0.9rem' }}>
+                              ✏️ Ajustar Quantidades / Remover Itens Esgotados e Estornar Diferença no Mercado Pago
+                            </strong>
+
+                            {(selectedOrderDetails.itens || []).map(item => {
+                              const qtdAtual = quantidadesAjustadas[item.id] ?? item.quantidade;
+                              return (
+                                <div key={item.id} className={styles.adjustItemRow}>
+                                  <div style={{ flex: 1, minWidth: '180px' }}>
+                                    <strong>{item.nomeProduto || item.produtoNome}</strong>
+                                    <span style={{ display: 'block', fontSize: '0.78rem', color: '#64748b' }}>
+                                      Cor: {item.corNome || 'Padrão'} | Tam: {item.tamanho || item.tamanhoNome || 'Único'} | Unitário: R$ {Number(item.precoUnitario).toFixed(2)}
+                                    </span>
+                                  </div>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                    <label style={{ fontSize: '0.8rem', color: '#475569' }}>Qtd final (0 remove):</label>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={item.quantidade}
+                                      value={qtdAtual}
+                                      onChange={e =>
+                                        setQuantidadesAjustadas(prev => ({
+                                          ...prev,
+                                          [item.id]: Math.max(0, Number(e.target.value)),
+                                        }))
+                                      }
+                                      className={styles.adjustQtyInput}
+                                    />
+                                  </div>
+                                </div>
+                              );
+                            })}
+
+                            {(() => {
+                              const subtotalNovo = (selectedOrderDetails.itens || []).reduce((acc, item) => {
+                                const q = quantidadesAjustadas[item.id] ?? item.quantidade;
+                                return acc + q * Number(item.precoUnitario);
+                              }, 0);
+                              const frete = getFretePedido(selectedOrderDetails);
+                              const novoTotal = subtotalNovo + frete;
+                              const diferenca = Math.max(0, getValorTotalPedido(selectedOrderDetails) - novoTotal);
+
+                              return (
+                                <div className={styles.refundSummaryBox}>
+                                  <span>Total Original Pago: <strong>R$ {getValorTotalPedido(selectedOrderDetails).toFixed(2)}</strong></span>
+                                  <span>Novo Total do Pedido (com frete): <strong>R$ {novoTotal.toFixed(2)}</strong></span>
+                                  <span style={{ color: '#b91c1c' }}>
+                                    Diferença a Estornar no Mercado Pago: <strong>R$ {diferenca.toFixed(2)}</strong>
+                                  </span>
+                                </div>
+                              );
+                            })()}
+
+                            <div className={styles.group} style={{ marginBottom: '12px' }}>
+                              <label>Motivo do Ajuste / Acordo com Cliente (Auditoria)</label>
+                              <input
+                                type="text"
+                                placeholder="Ex: Item X esgotou após 48h; cliente concordou em manter o restante e receber estorno parcial"
+                                value={motivoAjustePedido}
+                                onChange={e => setMotivoAjustePedido(e.target.value)}
+                              />
+                            </div>
+
+                            <button
+                              type="button"
+                              className={styles.btnPrimary}
+                              disabled={salvandoAjustePedido}
+                              onClick={() => handleSalvarAjusteItensEEstornoParcial(selectedOrderDetails)}
+                            >
+                              {salvandoAjustePedido
+                                ? '⏳ Processando Ajuste e Estorno...'
+                                : '💾 Confirmar Ajuste, Estornar Diferença no MP e Liberar Envio'}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* ============================================================
+                        INFORMAÇÃO DE ESTORNO JÁ REALIZADO (SE HOUVER)
+                       ============================================================ */}
+                    {(Number(selectedOrderDetails.valorEstornado || 0) > 0 || selectedOrderDetails.motivoCancelamento) && (
+                      <div className={styles.orderInfoBlock} style={{ backgroundColor: '#fef2f2', borderColor: '#fecaca' }}>
+                        <h4 className={styles.orderInfoTitle} style={{ color: '#991b1b', borderColor: '#fecaca' }}>
+                          💸 Registro de Cancelamento / Estorno Mercado Pago
+                        </h4>
+                        <div className={styles.orderFieldsGrid}>
+                          {Number(selectedOrderDetails.valorEstornado || 0) > 0 && (
+                            <div className={styles.orderFieldItem}>
+                              <span className={styles.orderFieldLabel}>Valor Estornado no MP:</span>
+                              <span className={styles.orderFieldValue} style={{ color: '#b91c1c', fontWeight: 700 }}>
+                                R$ {Number(selectedOrderDetails.valorEstornado).toFixed(2)}
+                              </span>
+                            </div>
+                          )}
+                          {selectedOrderDetails.motivoCancelamento && (
+                            <div className={styles.orderFieldItem} style={{ gridColumn: '1 / -1' }}>
+                              <span className={styles.orderFieldLabel}>Motivo Registrado:</span>
+                              <span className={styles.orderFieldValue}>{selectedOrderDetails.motivoCancelamento}</span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
 
                     <div className={styles.orderInfoBlock} style={{ backgroundColor: '#f8fafc', borderColor: '#cbd5e1' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '10px' }}>
@@ -3277,6 +3963,137 @@ export const AdminDashboard: React.FC = () => {
                     </div>
 
                   </div>
+                </div>
+              </div>
+            )}
+
+            {/* ============================================================
+                MODAL TAREFA 5: CANCELAMENTO COM ESTORNO NO MERCADO PAGO
+               ============================================================ */}
+            {cancelRefundModalOpen && pedidoParaCancelar && (
+              <div className={styles.modalOverlay} onClick={fecharModalCancelamentoEstorno} style={{ zIndex: 1100 }}>
+                <div
+                  className={styles.modalContentBox}
+                  onClick={e => e.stopPropagation()}
+                  style={{ maxWidth: '540px' }}
+                >
+                  <button
+                    type="button"
+                    className={styles.modalCloseButton}
+                    onClick={fecharModalCancelamentoEstorno}
+                  >
+                    ✕
+                  </button>
+
+                  <h3 style={{ marginTop: 0, color: '#991b1b', fontSize: '1.2rem' }}>
+                    💸 Cancelar / Estornar no Mercado Pago
+                  </h3>
+                  <p className={styles.infoText} style={{ marginBottom: '14px' }}>
+                    Pedido <strong>#{pedidoParaCancelar.codigoPedido || pedidoParaCancelar.id.slice(0, 8)}</strong> — Cliente: <strong>{pedidoParaCancelar.clienteNome}</strong>
+                  </p>
+
+                  {(() => {
+                    const totalPedido = getValorTotalPedido(pedidoParaCancelar);
+                    const jaEstornado = Number(pedidoParaCancelar.valorEstornado || 0);
+                    const saldoEstornavel = Math.max(0, Number((totalPedido - jaEstornado).toFixed(2)));
+
+                    return (
+                      <form onSubmit={handleConfirmarCancelamentoComEstorno} className={styles.form}>
+                        <div className={styles.refundSummaryBox}>
+                          <span>Valor Total do Pedido: <strong>R$ {totalPedido.toFixed(2)}</strong></span>
+                          {jaEstornado > 0 && (
+                            <span>Já Estornado Anteriormente: <strong>R$ {jaEstornado.toFixed(2)}</strong></span>
+                          )}
+                          <span>Saldo Disponível para Estorno no MP: <strong>R$ {saldoEstornavel.toFixed(2)}</strong></span>
+                        </div>
+
+                        <div className={styles.group}>
+                          <label>Modalidade do Estorno</label>
+                          <div className={styles.radioGroupFlex}>
+                            <label className={styles.radioLabelFlex}>
+                              <input
+                                type="radio"
+                                name="tipoEstorno"
+                                value="TOTAL"
+                                checked={tipoEstorno === 'TOTAL'}
+                                onChange={() => setTipoEstorno('TOTAL')}
+                              />
+                              Estorno Total (100% + Cancelar Pedido)
+                            </label>
+                            <label className={styles.radioLabelFlex}>
+                              <input
+                                type="radio"
+                                name="tipoEstorno"
+                                value="PARCIAL"
+                                checked={tipoEstorno === 'PARCIAL'}
+                                onChange={() => setTipoEstorno('PARCIAL')}
+                              />
+                              Estorno Parcial (R$)
+                            </label>
+                          </div>
+                        </div>
+
+                        {tipoEstorno === 'PARCIAL' && (
+                          <div className={styles.group}>
+                            <label>Valor a Estornar no Mercado Pago (R$)</label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0.01"
+                              max={saldoEstornavel}
+                              value={valorEstornoParcial}
+                              onChange={e => setValorEstornoParcial(e.target.value)}
+                              required
+                            />
+                          </div>
+                        )}
+
+                        <div className={styles.group}>
+                          <label>Motivo do Cancelamento / Estorno (Obrigatório · LogAtividade)</label>
+                          <textarea
+                            rows={3}
+                            placeholder="Ex: Desistência do cliente antes do envio / Falta de estoque após expiração..."
+                            value={motivoCancelamentoInput}
+                            onChange={e => setMotivoCancelamentoInput(e.target.value)}
+                            required
+                          />
+                        </div>
+
+                        {tipoEstorno === 'TOTAL' && (
+                          <label className={styles.sizeCheckboxLabel} style={{ width: 'fit-content' }}>
+                            <input
+                              type="checkbox"
+                              checked={devolverAoEstoque}
+                              onChange={e => setDevolverAoEstoque(e.target.checked)}
+                            />
+                            Devolver itens deste pedido ao produtoEstoque e registrar movimentação
+                          </label>
+                        )}
+
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '8px' }}>
+                          <button
+                            type="button"
+                            className={styles.btnSecondary}
+                            onClick={fecharModalCancelamentoEstorno}
+                            disabled={processandoEstorno}
+                          >
+                            Voltar
+                          </button>
+                          <button
+                            type="submit"
+                            className={styles.btnRefundDanger}
+                            disabled={processandoEstorno}
+                          >
+                            {processandoEstorno
+                              ? '⏳ Processando no Mercado Pago...'
+                              : tipoEstorno === 'TOTAL'
+                                ? 'Confirmar Cancelamento e Estorno Total'
+                                : 'Confirmar Estorno Parcial'}
+                          </button>
+                        </div>
+                      </form>
+                    );
+                  })()}
                 </div>
               </div>
             )}

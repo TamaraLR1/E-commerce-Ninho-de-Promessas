@@ -5,13 +5,18 @@ import { getIO } from '../socket';
 import { limparDocumento, validarCnpjAlfanumerico } from '../utils/documento';
 import { enfileirarNfeDoPedido } from '../services/blingService';
 
-const mpAccessToken =
-  process.env.MERCADOPAGO_ACCESS_TOKEN ||
-  'APP_USR-6241648762325115-101109-22bbdb4d167baad86cf6c9f6f2776dc8-3529610690';
+function obterMpAccessToken(): string {
+  const token = String(process.env.MERCADOPAGO_ACCESS_TOKEN || '').trim();
+  if (!token) {
+    throw new Error('MERCADOPAGO_ACCESS_TOKEN não configurado nas variáveis de ambiente.');
+  }
+  return token;
+}
+
+const mpAccessToken = obterMpAccessToken();
 const client = new MercadoPagoConfig({ accessToken: mpAccessToken });
 const paymentClient = new Payment(client);
 
-// URL base do Backend para o Webhook
 const BACKEND_URL = (
   process.env.BACKEND_URL ||
   process.env.API_URL ||
@@ -61,10 +66,6 @@ function valorCaractereCnpjMp(char: string): number {
   return 0;
 }
 
-/**
-- Mantém o CNPJ alfanumérico intacto no banco/NF-e, mas gera 14 dígitos
-- numéricos para o campo payer.identification exigido pelo Mercado Pago.
- */
 function resolverDocumentoParaMercadoPago(
   usarPJ: boolean,
   cnpjAlfanumerico: string,
@@ -142,14 +143,13 @@ function obterMensagemStatusCartao(status?: string | null, statusDetail?: string
 export const pagamentoController = {
   async processarPagamento(req: Request, res: Response) {
     try {
-      // 1. Identifica o usuário autenticado na requisição
-      const userIdLogado = (req as any).userId || (req as any).user?.id || (req as any).user?.userId;
+      const userIdLogado =
+        (req as any).userId || (req as any).user?.id || (req as any).user?.userId;
 
       if (!userIdLogado) {
         return res.status(401).json({ message: 'Você precisa estar logado para finalizar a compra.' });
       }
 
-      // 2. Busca os dados do usuário e da empresa (se houver) no banco de dados
       const user = await prisma.user.findUnique({
         where: { id: Number(userIdLogado) },
         include: {
@@ -248,7 +248,6 @@ export const pagamentoController = {
 
       const identificacaoMercadoPago = resolverDocumentoParaMercadoPago(usarPJ, cnpjLimpo, cpfLimpo);
 
-      // Recalcula subtotal no servidor com base nos itens enviados
       const subtotalCalculado = Number(
         items
           .reduce((acc: number, item: any) => {
@@ -260,17 +259,22 @@ export const pagamentoController = {
       );
 
       const subtotalFinal =
-        subtotal !== undefined && subtotal !== null ? Number(Number(subtotal).toFixed(2)) : subtotalCalculado;
+        subtotal !== undefined && subtotal !== null
+          ? Number(Number(subtotal).toFixed(2))
+          : subtotalCalculado;
 
       if (Math.abs(subtotalFinal - subtotalCalculado) > 0.02) {
         return res.status(400).json({
-          message: 'O subtotal informado não corresponde aos itens selecionados. Atualize a conferência do pedido.',
+          message:
+            'O subtotal informado não corresponde aos itens selecionados. Atualize a conferência do pedido.',
         });
       }
 
       const descontoNum = Number(descontoCupom || 0);
       const freteNum = Number(valorFrete || 0);
-      const totalCalculado = Number((Math.max(0, subtotalFinal - descontoNum) + freteNum).toFixed(2));
+      const totalCalculado = Number(
+        (Math.max(0, subtotalFinal - descontoNum) + freteNum).toFixed(2)
+      );
       const valorCobranca =
         transaction_amount !== undefined && transaction_amount !== null
           ? Number(Number(transaction_amount).toFixed(2))
@@ -278,7 +282,8 @@ export const pagamentoController = {
 
       if (Math.abs(valorCobranca - totalCalculado) > 0.02) {
         return res.status(400).json({
-          message: 'O valor total da cobrança divergiu do cálculo dos itens. Revise o pedido antes de pagar.',
+          message:
+            'O valor total da cobrança divergiu do cálculo dos itens. Revise o pedido antes de pagar.',
         });
       }
 
@@ -291,9 +296,6 @@ export const pagamentoController = {
         });
       }
 
-      // -------------------------------------------------------------------------
-      // 3. PRÉ-VALIDAÇÃO DE ESTOQUE ANTES DE COBRAR NO MERCADO PAGO
-      // -------------------------------------------------------------------------
       const itensIndisponiveis: Array<{
         produtoId: string;
         nome: string;
@@ -309,13 +311,19 @@ export const pagamentoController = {
         : null;
 
       const reservaAntigaPorChave = new Map<string, number>();
-      if (pedidoAntigoPre && (pedidoAntigoPre.status === 'PAGO' || pedidoAntigoPre.status === 'PENDENTE')) {
+      if (
+        pedidoAntigoPre &&
+        (pedidoAntigoPre.status === 'PAGO' || pedidoAntigoPre.status === 'PENDENTE')
+      ) {
         for (const itemAntigo of pedidoAntigoPre.itens) {
           if (itemAntigo.produtoId) {
-            const chave = `${String(itemAntigo.produtoId)}::${itemAntigo.tamanhoId ? String(itemAntigo.tamanhoId) : ''}::${
-              itemAntigo.corId ? String(itemAntigo.corId) : ''
-            }`;
-            reservaAntigaPorChave.set(chave, (reservaAntigaPorChave.get(chave) || 0) + Number(itemAntigo.quantidade || 0));
+            const chave = `${String(itemAntigo.produtoId)}::${
+              itemAntigo.tamanhoId ? String(itemAntigo.tamanhoId) : ''
+            }::${itemAntigo.corId ? String(itemAntigo.corId) : ''}`;
+            reservaAntigaPorChave.set(
+              chave,
+              (reservaAntigaPorChave.get(chave) || 0) + Number(itemAntigo.quantidade || 0)
+            );
           }
         }
       }
@@ -330,9 +338,9 @@ export const pagamentoController = {
             },
           });
 
-          const chave = `${String(item.produtoId)}::${item.tamanhoId ? String(item.tamanhoId) : ''}::${
-            item.corId ? String(item.corId) : ''
-          }`;
+          const chave = `${String(item.produtoId)}::${
+            item.tamanhoId ? String(item.tamanhoId) : ''
+          }::${item.corId ? String(item.corId) : ''}`;
           const estoqueFisico = estoqueDisponivel ? Number(estoqueDisponivel.estoque || 0) : 0;
           const qtdEfetivaDisponivel = estoqueFisico + (reservaAntigaPorChave.get(chave) || 0);
           const qtdSol = Number(item.quantidade || 0);
@@ -355,13 +363,9 @@ export const pagamentoController = {
         });
       }
 
-      // -------------------------------------------------------------------------
-      // TRATATIVA DE REFAZER: Se houver um pedido anterior, cancela o pagamento antigo no MP
-      // -------------------------------------------------------------------------
       if (pedidoParaRefazerId && pedidoAntigoPre?.mpPaymentId) {
         try {
           await paymentClient.cancel({ id: String(pedidoAntigoPre.mpPaymentId) });
-          console.log(`Pagamento anterior ${pedidoAntigoPre.mpPaymentId} cancelado com sucesso no Mercado Pago.`);
         } catch (cancelErr) {
           console.warn(
             `Não foi possível cancelar o pagamento anterior ${pedidoAntigoPre.mpPaymentId} no MP:`,
@@ -377,7 +381,9 @@ export const pagamentoController = {
           isSandbox && payment_method_id === 'pix'
             ? 'TESTUSER312184413725449474@testuser.com'
             : snapshotClienteEmail || user.email,
-        first_name: usarPJ ? snapshotClienteNome.trim().split(' ')[0] : (user.nome || 'Cliente').trim(),
+        first_name: usarPJ
+          ? snapshotClienteNome.trim().split(' ')[0]
+          : (user.nome || 'Cliente').trim(),
         last_name: usarPJ
           ? snapshotClienteNome.trim().split(' ').slice(1).join(' ')
           : (user.sobrenome || '').trim(),
@@ -397,6 +403,7 @@ export const pagamentoController = {
 
       let paymentBody: any = {
         notification_url: `${BACKEND_URL}/api/webhooks/mercadopago`,
+        ...(pedidoParaRefazerId ? { external_reference: String(pedidoParaRefazerId) } : {}),
       };
 
       if (payment_method_id === 'pix') {
@@ -409,7 +416,9 @@ export const pagamentoController = {
         };
       } else {
         const bandeiraFinal =
-          payment_method_id && payment_method_id !== 'credit_card' ? payment_method_id : 'master';
+          payment_method_id && payment_method_id !== 'credit_card'
+            ? payment_method_id
+            : 'master';
 
         paymentBody = {
           ...paymentBody,
@@ -430,7 +439,7 @@ export const pagamentoController = {
         const isTokenErr = firstErr?.causes?.some(
           (c: any) => c.code === 2006 || String(c.description).includes('Card Token')
         );
-        if (isTokenErr && paymentBody.payment_method_id && payment_method_id !== 'pix') {
+        if (isTokenErr && paymentBody.payment_method_id && paymentBody.payment_method_id !== 'pix') {
           delete paymentBody.payment_method_id;
           mpResponse = await paymentClient.create({ body: paymentBody });
         } else {
@@ -454,12 +463,9 @@ export const pagamentoController = {
         statusPedido === 'RECUSADO'
           ? `Pagamento recusado pelo Mercado Pago (${mpStatusDetail || 'sem detalhe'}).`
           : pedidoParaRefazerId
-          ? 'Tentativa de pagamento refeita. Status reativado para PENDENTE e estoque reservado novamente.'
-          : 'Pedido criado. Estoque reservado temporariamente.';
+            ? 'Tentativa de pagamento refeita. Status reativado para PENDENTE e estoque reservado novamente.'
+            : 'Pedido criado. Estoque reservado temporariamente.';
 
-      // -------------------------------------------------------------------------
-      // 4. TRANSAÇÃO PRISMA: ESTOQUE ATÔMICO, RESERVA E EXPIRAÇÃO
-      // -------------------------------------------------------------------------
       const resultado = await prisma.$transaction(async (tx) => {
         if (pedidoParaRefazerId) {
           const pedidoAntigo = await tx.pedido.findUnique({
@@ -467,21 +473,25 @@ export const pagamentoController = {
             include: { itens: true },
           });
 
-          if (pedidoAntigo && (pedidoAntigo.status === 'PAGO' || pedidoAntigo.status === 'PENDENTE')) {
-            for (const itemAntigo of pedidoAntigo.itens) {
-              if (itemAntigo.produtoId) {
-                await tx.produtoEstoque.updateMany({
-                  where: {
-                    produtoId: itemAntigo.produtoId,
-                    ...(itemAntigo.tamanhoId ? { tamanhoId: itemAntigo.tamanhoId } : {}),
-                    ...(itemAntigo.corId ? { corId: itemAntigo.corId } : {}),
-                  },
-                  data: { estoque: { increment: itemAntigo.quantidade } },
-                });
+          if (pedidoAntigo) {
+            if (pedidoAntigo.status === 'PAGO' || pedidoAntigo.status === 'PENDENTE') {
+              for (const itemAntigo of pedidoAntigo.itens) {
+                if (itemAntigo.produtoId) {
+                  await tx.produtoEstoque.updateMany({
+                    where: {
+                      produtoId: itemAntigo.produtoId,
+                      ...(itemAntigo.tamanhoId ? { tamanhoId: itemAntigo.tamanhoId } : {}),
+                      ...(itemAntigo.corId ? { corId: itemAntigo.corId } : {}),
+                    },
+                    data: { estoque: { increment: itemAntigo.quantidade } },
+                  });
+                }
               }
             }
+            await tx.itemPedido.deleteMany({
+              where: { pedidoId: String(pedidoParaRefazerId) },
+            });
           }
-          await tx.itemPedido.deleteMany({ where: { pedidoId: String(pedidoParaRefazerId) } });
         }
 
         if (statusPedido !== 'RECUSADO') {
@@ -512,49 +522,24 @@ export const pagamentoController = {
           expiraEm.setHours(expiraEm.getHours() + 48);
         }
 
-        let enderecoExistente = await tx.endereco.findFirst({
-          where: {
-            userId: user.id,
-            tipo: { in: ['ENTREGA', 'AMBOS'] },
-          },
-          orderBy: { createdAt: 'desc' },
-        });
-
-        if (!enderecoExistente) {
-          enderecoExistente = await tx.endereco.findFirst({
-            where: { userId: null },
-            orderBy: { createdAt: 'desc' },
-          });
-        }
-
-        let enderecoId: string;
         const ibgeRecebido = endereco.codigoIbge || endereco.codigo_ibge;
         const ibgeLimpo = ibgeRecebido ? String(ibgeRecebido).replace(/\D/g, '') : '';
 
-        const dadosTratados = {
-          tipo: 'ENTREGA' as const,
-          cep: String(endereco.cep).replace(/\D/g, ''),
-          rua: endereco.logradouro || endereco.rua,
-          numero: String(endereco.numero),
-          complemento: endereco.complemento || null,
-          bairro: endereco.bairro,
-          cidade: endereco.cidade,
-          estado: String(endereco.estado || '').trim().toUpperCase(),
-          ...(ibgeLimpo.length === 7 ? { codigoIbge: ibgeLimpo } : {}),
-          destinatario: endereco.destinatario || snapshotClienteNome,
-          userId: user.id,
-        };
-
-        if (enderecoExistente) {
-          const enderecoAtualizado = await tx.endereco.update({
-            where: { id: enderecoExistente.id },
-            data: dadosTratados,
-          });
-          enderecoId = enderecoAtualizado.id;
-        } else {
-          const novoEndereco = await tx.endereco.create({ data: dadosTratados });
-          enderecoId = novoEndereco.id;
-        }
+        const novoEndereco = await tx.endereco.create({
+          data: {
+            tipo: 'ENTREGA',
+            cep: String(endereco.cep).replace(/\D/g, ''),
+            rua: endereco.logradouro || endereco.rua,
+            numero: String(endereco.numero),
+            complemento: endereco.complemento || null,
+            bairro: endereco.bairro,
+            cidade: endereco.cidade,
+            estado: String(endereco.estado || '').trim().toUpperCase(),
+            ...(ibgeLimpo.length === 7 ? { codigoIbge: ibgeLimpo } : {}),
+            destinatario: endereco.destinatario || snapshotClienteNome,
+            userId: user.id,
+          },
+        });
 
         let pedidoFinal;
         const dadosPayloadPedido = {
@@ -568,7 +553,7 @@ export const pagamentoController = {
           mpPaymentId: String(mpResponse.id),
           expiraEm: statusPedido === 'PAGO' ? null : expiraEm,
           createdAt: new Date(),
-          enderecoId: enderecoId,
+          enderecoId: novoEndereco.id,
           ...(enderecoFiscalFinalId ? { enderecoFiscalId: enderecoFiscalFinalId } : {}),
           tipoFaturamento: snapshotTipoFaturamento,
           clienteNome: snapshotClienteNome,
@@ -645,7 +630,11 @@ export const pagamentoController = {
     } catch (error: any) {
       console.error('Erro detalhado ao processar pagamento:', JSON.stringify(error, null, 2));
 
-      return res.status(400).json({
+      const msg = String(error?.message || '');
+      const isBusinessError =
+        msg.includes('Estoque insuficiente') || msg.includes('MERCADOPAGO_ACCESS_TOKEN');
+
+      return res.status(isBusinessError ? 400 : 500).json({
         message: error.message || 'Erro interno ao processar o pagamento e salvar o pedido.',
       });
     }
@@ -680,26 +669,66 @@ export const pagamentoController = {
             where: { id: externalRef },
             include: { itens: true },
           });
-
-          if (pedidoExistente && !pedidoExistente.mpPaymentId) {
-            await prisma.pedido.update({
-              where: { id: pedidoExistente.id },
-              data: { mpPaymentId },
-            });
-          }
         }
 
         if (!pedidoExistente) return;
 
-        if (pedidoExistente.status === 'CANCELADO') {
-          if (paymentInfo.status === 'approved') {
-            await prisma.historicoStatusPedido.create({
-              data: {
-                pedidoId: pedidoExistente.id,
+        const valorEstornadoMp = Number(paymentInfo?.transaction_amount_refunded || 0);
+        const jaTeveEstornoOuCancelamentoAdmin = Boolean(
+          pedidoExistente.mpRefundId ||
+            pedidoExistente.motivoCancelamento ||
+            valorEstornadoMp > 0 ||
+            String(pedidoExistente.status) === 'ESTORNO_PARCIAL'
+        );
+
+        // Se o pedido já recebeu estorno parcial ou cancelamento administrativo,
+        // o webhook payment.updated com status "approved" NÃO deve reabrir como PAGO_APOS_EXPIRACAO.
+        if (jaTeveEstornoOuCancelamentoAdmin) {
+          return;
+        }
+
+        // Pagamento aprovado após o pedido já ter sido cancelado/expirado automaticamente
+        if (pedidoExistente.status === 'CANCELADO' && paymentInfo.status === 'approved') {
+          let marcouTardio = false;
+
+          await prisma.$transaction(async (tx) => {
+            const atualizado = await tx.pedido.updateMany({
+              where: {
+                id: pedidoExistente!.id,
                 status: 'CANCELADO',
-                observacao: `Pagamento ${mpPaymentId} aprovado no Mercado Pago após expiração do pedido. Pedido mantido como CANCELADO e estoque já devolvido; verificar estorno/atendimento.`,
+                mpRefundId: null,
+              },
+              data: {
+                status: 'PAGO_APOS_EXPIRACAO' as any,
+                mpPaymentId,
+                expiraEm: null,
               },
             });
+
+            if (atualizado.count > 0) {
+              marcouTardio = true;
+              await tx.historicoStatusPedido.create({
+                data: {
+                  pedidoId: pedidoExistente!.id,
+                  status: 'PAGO_APOS_EXPIRACAO' as any,
+                  observacao: `Pagamento ${mpPaymentId} aprovado no Mercado Pago após expiração/cancelamento do pedido. Aguardando conferência de estoque e decisão da administradora (não emitir NF-e automaticamente).`,
+                },
+              });
+            }
+          });
+
+          if (marcouTardio) {
+            const io = getIO();
+            if (io) {
+              const payloadTardio = {
+                id: pedidoExistente.id,
+                numeroPedido: pedidoExistente.numeroPedido,
+                status: 'PAGO_APOS_EXPIRACAO',
+                mpPaymentId,
+              };
+              io.emit('alertaPagamentoTardio', payloadTardio);
+              io.emit('pedidoAtualizado', payloadTardio);
+            }
           }
           return;
         }
