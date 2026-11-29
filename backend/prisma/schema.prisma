@@ -47,6 +47,7 @@ model User {
   pedidos             Pedido[]
   carrinho            Carrinho?
   passwordResetTokens PasswordResetToken[]
+  anotacoes           ClienteAnotacao[]
 
   @@map("users")
 }
@@ -101,8 +102,26 @@ model Admin {
   produtosAtualizados Produto[]             @relation("ProdutoAtualizado")
   movimentacoes       MovimentacaoEstoque[]
   logsAtividade       LogAtividade[]
+  anotacoesCriadas    ClienteAnotacao[]
 
   @@map("admins")
+}
+
+model ClienteAnotacao {
+  id        String   @id @default(uuid())
+  clienteId Int
+  cliente   User     @relation(fields: [clienteId], references: [id], onDelete: Cascade)
+
+  adminId   Int
+  admin     Admin    @relation(fields: [adminId], references: [id], onDelete: Restrict)
+
+  tipo      String   @default("OBSERVACAO") // OBSERVACAO, WHATSAPP, ATENDIMENTO, POS_VENDA
+  texto     String   @db.Text
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([clienteId])
+  @@map("cliente_anotacoes")
 }
 
 model Categoria {

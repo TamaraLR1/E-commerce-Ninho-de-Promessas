@@ -4,6 +4,7 @@ import styles from './AdminDashboard.module.css';
 import { BarChart, Bar, LineChart, Line, PieChart, Pie, Cell, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { CupomManager } from './cupons/CupomManager';
 import { RelatorioVendas } from './components/relatorios/RelatorioVendas';
+import { ClienteFichaModal, type ClienteResumoCrm } from './components/ClienteFichaModal/ClienteFichaModal';
 import { triggerAdminSessionExpired } from '../../App';
 
 const NCM_PADRAO = '61112000';
@@ -282,6 +283,7 @@ export const AdminDashboard: React.FC = () => {
   const [activeTab, setActiveTab] = useState<
     | 'dashboard'
     | 'relatorio-vendas'
+    | 'clientes'
     | 'cadastro'
     | 'lista'
     | 'oferta'
@@ -301,6 +303,15 @@ export const AdminDashboard: React.FC = () => {
   const [motivosEstoqueList, setMotivosEstoqueList] = useState<MotivoEstoque[]>([]);
   const [dashboardData, setDashboardData] = useState<DashboardData | null>(null);
   const [dashboardLoading, setDashboardLoading] = useState(false);
+
+  // Estado Clientes CRM e Ficha do Cliente
+  const [clientesCrmList, setClientesCrmList] = useState<ClienteResumoCrm[]>([]);
+  const [clientesLoading, setClientesLoading] = useState(false);
+  const [clienteSearchQuery, setClienteSearchQuery] = useState('');
+  const [clienteTipoFilter, setClienteTipoFilter] = useState<'todos' | 'PF' | 'PJ'>('todos');
+  const [clienteStatusFilter, setClienteStatusFilter] = useState<'todos' | 'ativos' | 'inativos'>('todos');
+  const [fichaClienteId, setFichaClienteId] = useState<number | null>(null);
+  const [fichaModalOpen, setFichaModalOpen] = useState(false);
 
   const [pedidosList, setPedidosList] = useState<Pedido[]>([]);
   const [pedidosLoading, setPedidosLoading] = useState(false);
@@ -483,6 +494,7 @@ export const AdminDashboard: React.FC = () => {
     carregarPerfilAdmin();
     carregarLogsAtividade();
     carregarPedidos();
+    carregarClientesCrm();
   }, []);
 
   useEffect(() => {
@@ -492,6 +504,9 @@ export const AdminDashboard: React.FC = () => {
     }
     if (activeTab === 'pedidos') {
       carregarPedidos();
+    }
+    if (activeTab === 'clientes') {
+      carregarClientesCrm();
     }
   }, [activeTab]);
 
@@ -510,6 +525,32 @@ export const AdminDashboard: React.FC = () => {
       });
     });
   }, [selectedColors]);
+
+  const carregarClientesCrm = async () => {
+    setClientesLoading(true);
+    try {
+      const response = await adminFetch(`${API_URL}/clientes/crm`);
+      if (response.ok) {
+        const data = await response.json();
+        const lista = Array.isArray(data) ? data : (data?.clientes || []);
+        setClientesCrmList(lista);
+      }
+    } catch (err) {
+      if (err instanceof AdminSessionExpiredError) return;
+      console.error('Erro ao carregar clientes CRM', err);
+    } finally {
+      setClientesLoading(false);
+    }
+  };
+
+  const abrirFichaCliente = (id: number) => {
+    setFichaClienteId(id);
+    setFichaModalOpen(true);
+  };
+
+  const fecharFichaCliente = () => {
+    setFichaModalOpen(false);
+  };
 
   const carregarPerfilAdmin = async () => {
     try {
@@ -1789,6 +1830,34 @@ export const AdminDashboard: React.FC = () => {
     return nomeProduto.includes(query) || idProduto.includes(query);
   });
 
+  const filteredClientesCrm = clientesCrmList.filter(cli => {
+    const isPj = Boolean(cli.empresa);
+    const estaAtivo = cli.ativo !== false;
+
+    if (clienteTipoFilter === 'PJ' && !isPj) return false;
+    if (clienteTipoFilter === 'PF' && isPj) return false;
+
+    if (clienteStatusFilter === 'ativos' && !estaAtivo) return false;
+    if (clienteStatusFilter === 'inativos' && estaAtivo) return false;
+
+    const q = clienteSearchQuery.trim().toLowerCase();
+    if (!q) return true;
+
+    const qLimpo = clienteSearchQuery.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    const cpfLimpo = (cli.cpf || '').replace(/\D/g, '');
+    const cnpjLimpo = (cli.empresa?.cnpj || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    const nomeCompleto = `${cli.nome || ''} ${cli.sobrenome || ''}`.toLowerCase();
+
+    return (
+      nomeCompleto.includes(q) ||
+      (cli.email || '').toLowerCase().includes(q) ||
+      (cli.telefone || '').toLowerCase().includes(q) ||
+      (cli.empresa?.razaoSocial || '').toLowerCase().includes(q) ||
+      (cli.empresa?.nomeFantasia || '').toLowerCase().includes(q) ||
+      (qLimpo.length > 0 && (cpfLimpo.includes(qLimpo) || cnpjLimpo.includes(qLimpo)))
+    );
+  });
+
   const filteredPedidos = pedidosList.filter(pedido => {
     const codPed = pedido.codigoPedido || pedido.id;
     const docRaw = pedido.cpf || pedido.clienteCpf || '';
@@ -1903,7 +1972,7 @@ export const AdminDashboard: React.FC = () => {
     );
   };
 
-  const formatarDocumentoAdmin = (doc?: string, tipo?: 'PF' | 'PJ' | null) => {
+  const formatarDocumentoAdmin = (doc?: string | null, tipo?: 'PF' | 'PJ' | null) => {
     if (!doc) return '';
     const clean = String(doc).replace(/[^A-Za-z0-9]/g, '').toUpperCase();
     if (tipo === 'PJ' || clean.length === 14) {
@@ -1947,6 +2016,8 @@ export const AdminDashboard: React.FC = () => {
     .filter(p => p.status !== 'CANCELADO' && p.status !== 'PENDENTE')
     .reduce((acc, p) => acc + getValorTotalPedido(p), 0);
 
+  const ltvTotalCrm = clientesCrmList.reduce((acc, c) => acc + Number(c.ltv || 0), 0);
+
   const todosFiltradosSelecionados =
     filteredPedidos.length > 0 &&
     filteredPedidos.every(p => pedidosSelecionados.includes(p.id));
@@ -1974,6 +2045,7 @@ export const AdminDashboard: React.FC = () => {
           <nav>
             <div className={`${styles.navItem} ${activeTab === 'dashboard' ? styles.active : ''}`} onClick={() => { setActiveTab('dashboard'); setIsMenuOpen(false); }}>📊 Dashboard</div>
             <div className={`${styles.navItem} ${activeTab === 'relatorio-vendas' ? styles.active : ''}`} onClick={() => { setActiveTab('relatorio-vendas'); setIsMenuOpen(false); }}>📈 Relatório de Vendas</div>
+            <div className={`${styles.navItem} ${activeTab === 'clientes' ? styles.active : ''}`} onClick={() => { setActiveTab('clientes'); setIsMenuOpen(false); }}>👥 Clientes (CRM) ({clientesCrmList.length})</div>
             <div className={`${styles.navItem} ${activeTab === 'pedidos' ? styles.active : ''}`} onClick={() => { setActiveTab('pedidos'); setIsMenuOpen(false); }}>🛍️ Gerenciador de Pedidos ({pedidosList.length})</div>
             <div
               className={`${styles.navItem} ${activeTab === 'cadastro' && !editingProductId ? styles.active : ''}`}
@@ -2019,6 +2091,166 @@ export const AdminDashboard: React.FC = () => {
       </aside>
 
       <main className={styles.mainContent}>
+
+        {activeTab === 'clientes' && (
+          <div className={styles.singleContainer}>
+            <section className={styles.card}>
+              <div className={styles.headerBetween}>
+                <div>
+                  <h3>👥 Clientes (CRM)</h3>
+                  <p className={styles.infoText} style={{ margin: '4px 0 0 0' }}>
+                    Consulte clientes PF e PJ, acompanhe LTV, histórico de compras, endereços e anotações internas na ficha completa.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={carregarClientesCrm}
+                  className={styles.btnSecondary}
+                  disabled={clientesLoading}
+                >
+                  {clientesLoading ? 'Atualizando...' : '🔄 Atualizar Clientes'}
+                </button>
+              </div>
+
+              <div className={styles.orderSummaryCards} style={{ marginTop: '20px' }}>
+                <div className={styles.orderSummaryCard}>
+                  <span className={styles.orderSummaryLabel}>Total de Clientes</span>
+                  <span className={styles.orderSummaryValue}>{clientesCrmList.length}</span>
+                </div>
+                <div className={styles.orderSummaryCard}>
+                  <span className={styles.orderSummaryLabel}>Clientes Ativos</span>
+                  <span className={styles.orderSummaryValue} style={{ color: '#059669' }}>
+                    {clientesCrmList.filter(c => c.ativo !== false).length}
+                  </span>
+                </div>
+                <div className={styles.orderSummaryCard}>
+                  <span className={styles.orderSummaryLabel}>Cadastros PJ</span>
+                  <span className={styles.orderSummaryValue} style={{ color: '#8f7254' }}>
+                    {clientesCrmList.filter(c => Boolean(c.empresa)).length}
+                  </span>
+                </div>
+                <div className={styles.orderSummaryCard}>
+                  <span className={styles.orderSummaryLabel}>LTV Acumulado</span>
+                  <span className={styles.orderSummaryValue} style={{ color: '#2563eb' }}>
+                    {ltvTotalCrm.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                  </span>
+                </div>
+              </div>
+
+              <div className={styles.crmFilterBar}>
+                <input
+                  type="text"
+                  className={styles.crmSearchInput}
+                  placeholder="🔍 Buscar por nome, razão social, e-mail, telefone, CPF ou CNPJ..."
+                  value={clienteSearchQuery}
+                  onChange={e => setClienteSearchQuery(e.target.value)}
+                />
+
+                <select
+                  value={clienteTipoFilter}
+                  onChange={e => setClienteTipoFilter(e.target.value as 'todos' | 'PF' | 'PJ')}
+                  className={styles.listSelectDropdown}
+                >
+                  <option value="todos">👤 Todos (PF e PJ)</option>
+                  <option value="PF">Pessoa Física (PF)</option>
+                  <option value="PJ">Pessoa Jurídica (PJ)</option>
+                </select>
+
+                <select
+                  value={clienteStatusFilter}
+                  onChange={e => setClienteStatusFilter(e.target.value as 'todos' | 'ativos' | 'inativos')}
+                  className={styles.listSelectDropdown}
+                >
+                  <option value="todos">👁️ Todos os Status</option>
+                  <option value="ativos">🟢 Ativos</option>
+                  <option value="inativos">🔴 Desativados</option>
+                </select>
+              </div>
+
+              {filteredClientesCrm.length === 0 ? (
+                <p className={styles.emptyNotice}>Nenhum cliente encontrado com os filtros informados.</p>
+              ) : (
+                <div className={styles.dashboardTableWrapper}>
+                  <table className={styles.crmTable}>
+                    <thead>
+                      <tr>
+                        <th>Cliente / Empresa</th>
+                        <th>Contato</th>
+                        <th>Pedidos Pagos</th>
+                        <th>LTV</th>
+                        <th>Última Compra</th>
+                        <th>Status</th>
+                        <th>Ações</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredClientesCrm.map(cli => {
+                        const isPj = Boolean(cli.empresa);
+                        const estaAtivo = cli.ativo !== false;
+                        const docExibicao = isPj
+                          ? formatarDocumentoAdmin(cli.empresa?.cnpj, 'PJ')
+                          : formatarDocumentoAdmin(cli.cpf, 'PF');
+
+                        return (
+                          <tr key={cli.id} className={!estaAtivo ? styles.crmRowInactive : ''}>
+                            <td>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                <strong>{cli.nome} {cli.sobrenome}</strong>
+                                <span className={isPj ? styles.crmBadgePj : styles.crmBadgePf}>
+                                  {isPj ? 'PJ' : 'PF'}
+                                </span>
+                              </div>
+                              <span className={styles.crmSubMeta}>
+                                {isPj && cli.empresa?.razaoSocial ? `${cli.empresa.razaoSocial} · ` : ''}
+                                {docExibicao || 'Doc. não informado'}
+                              </span>
+                            </td>
+                            <td>
+                              <span className={styles.crmSubMeta} style={{ color: '#1e293b' }}>
+                                {cli.email}
+                              </span>
+                              <span className={styles.crmSubMeta}>
+                                {cli.telefone || 'Telefone não informado'}
+                              </span>
+                            </td>
+                            <td>
+                              <strong>{cli.totalPedidosPagos}</strong> / {cli.totalPedidos}
+                            </td>
+                            <td className={styles.crmLtvText}>
+                              {Number(cli.ltv || 0).toLocaleString('pt-BR', {
+                                style: 'currency',
+                                currency: 'BRL',
+                              })}
+                            </td>
+                            <td>
+                              {cli.ultimoPedidoData
+                                ? new Date(cli.ultimoPedidoData).toLocaleDateString('pt-BR')
+                                : '—'}
+                            </td>
+                            <td>
+                              <span className={estaAtivo ? styles.crmStatusAtivo : styles.crmStatusInativo}>
+                                {estaAtivo ? 'Ativo' : 'Desativado'}
+                              </span>
+                            </td>
+                            <td>
+                              <button
+                                type="button"
+                                className={styles.btnEditTable}
+                                onClick={() => abrirFichaCliente(cli.id)}
+                              >
+                                📂 Abrir Ficha
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </div>
+        )}
 
         {activeTab === 'dashboard' && (
           <div className={styles.singleContainer}>
@@ -4753,6 +4985,13 @@ export const AdminDashboard: React.FC = () => {
         )}
 
       </main>
+
+      <ClienteFichaModal
+        clienteId={fichaClienteId}
+        isOpen={fichaModalOpen}
+        onClose={fecharFichaCliente}
+        onUpdated={carregarClientesCrm}
+      />
     </div>
   );
 };

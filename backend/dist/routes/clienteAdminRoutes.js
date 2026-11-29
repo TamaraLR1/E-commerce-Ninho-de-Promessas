@@ -1,0 +1,14 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.clienteAdminRoutes = void 0;
+const express_1 = require("express");
+const clienteAdminController_1 = require("../controllers/clienteAdminController");
+const authAdminMiddleware_1 = require("../middlewares/authAdminMiddleware");
+const router = (0, express_1.Router)();
+exports.clienteAdminRoutes = router;
+router.get('/clientes', authAdminMiddleware_1.ensureAdminAuthenticated, clienteAdminController_1.clienteAdminController.listarClientes);
+router.get('/clientes/crm', authAdminMiddleware_1.ensureAdminAuthenticated, clienteAdminController_1.clienteAdminController.listarClientes);
+router.get('/clientes/:id/ficha', authAdminMiddleware_1.ensureAdminAuthenticated, clienteAdminController_1.clienteAdminController.buscarFichaCompleta);
+router.put('/clientes/:id', authAdminMiddleware_1.ensureAdminAuthenticated, clienteAdminController_1.clienteAdminController.atualizarCliente);
+router.post('/clientes/:id/anotacoes', authAdminMiddleware_1.ensureAdminAuthenticated, clienteAdminController_1.clienteAdminController.criarAnotacao);
+router.delete('/clientes/:id/anotacoes/:anotacaoId', authAdminMiddleware_1.ensureAdminAuthenticated, clienteAdminController_1.clienteAdminController.excluirAnotacao);

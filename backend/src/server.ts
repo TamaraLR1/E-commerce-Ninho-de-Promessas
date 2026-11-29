@@ -7,6 +7,7 @@ import cors from 'cors';
 
 import { authRoutes } from './routes/authRoutes';
 import adminRoutes from './routes/adminRoutes';
+import { clienteAdminRoutes } from './routes/clienteAdminRoutes';
 import categoriaRoutes from './routes/categoriaRoutes';
 import tamanhoRoutes from './routes/tamanhoRoutes';
 import corRoutes from './routes/corRoutes';
@@ -83,6 +84,7 @@ app.get('/api/health', (_req, res) => {
 
 app.use('/api', authRoutes);
 app.use('/api', adminRoutes);
+app.use('/api', clienteAdminRoutes);
 app.use('/api', categoriaRoutes);
 app.use('/api', tamanhoRoutes);
 app.use('/api', corRoutes);
