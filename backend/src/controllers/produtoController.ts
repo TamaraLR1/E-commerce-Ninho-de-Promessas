@@ -1,10 +1,15 @@
 import { Request, Response } from 'express';
-import { prisma } from '../lib/prisma';
-import fs from 'fs';
+import fs from 'fs/promises';
 import path from 'path';
+import { prisma } from '../lib/prisma';
 import { getIO } from '../socket'; // Ajuste o caminho relativo para onde está o seu arquivo socket.ts
 
 const NCM_PADRAO = '61112000';
+
+const ADMIN_PUBLIC_SELECT = {
+  id: true,
+  nome: true,
+};
 
 function normalizarNcm(rawNcm: unknown, fallback: string = NCM_PADRAO): { valido: boolean; valor: string } {
   if (rawNcm === undefined || rawNcm === null || String(rawNcm).trim() === '') {
@@ -19,7 +24,51 @@ function normalizarNcm(rawNcm: unknown, fallback: string = NCM_PADRAO): { valido
   return { valido: true, valor: limpo };
 }
 
-// 🧮 Função auxiliar para calcular estoque ativo, percentual de desconto e vendas de forma padronizada
+function obterBaseUrl(req: Request): string {
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+  const isHttps = forwardedProto === 'https' || req.protocol === 'https' || process.env.NODE_ENV === 'production';
+  const protocol = isHttps ? 'https' : req.protocol;
+  return `${protocol}://${req.get('host')}`;
+}
+
+function obterSocketServer(req: Request) {
+  try {
+    return (req as any).io || getIO();
+  } catch {
+    return (req as any).io || null;
+  }
+}
+
+async function removerArquivosUploads(urls: Array<string | null | undefined>) {
+  const uploadsDir = path.resolve(process.cwd(), 'uploads');
+
+  for (const url of urls) {
+    if (!url) continue;
+
+    try {
+      const pathname =
+        url.startsWith('http://') || url.startsWith('https://')
+          ? new URL(url).pathname
+          : url;
+
+      const matchUpload = pathname.match(/\/uploads\/(.+)$/);
+      if (!matchUpload) continue;
+
+      const nomeArquivoSeguro = path.basename(matchUpload[1]);
+      const caminhoArquivo = path.resolve(uploadsDir, nomeArquivoSeguro);
+
+      if (!caminhoArquivo.startsWith(uploadsDir + path.sep)) continue;
+
+      await fs.unlink(caminhoArquivo);
+    } catch (fileErr: any) {
+      if (fileErr?.code !== 'ENOENT') {
+        console.error('Erro ao remover arquivo de imagem:', url, fileErr);
+      }
+    }
+  }
+}
+
+// Função auxiliar para calcular estoque ativo, percentual de desconto e vendas de forma padronizada
 export function formatarProduto(produto: any) {
   if (!produto) return null;
 
@@ -35,12 +84,14 @@ export function formatarProduto(produto: any) {
     }
   }
 
-  // 🛒 Contagem padronizada das unidades vendidas em pedidos PAGO
+  // Contagem padronizada das unidades vendidas em pedidos PAGO
   const itens = Array.isArray(produto.itemPedidos) ? produto.itemPedidos : [];
   const vendas = itens.reduce((acc: number, item: any) => acc + (Number(item.quantidade) || 0), 0);
 
+  const { itemPedidos, ...produtoSemItens } = produto;
+
   return {
-    ...produto,
+    ...produtoSemItens,
     ativoGeral: temEstoqueAtivo,
     percentualDesconto,
     vendas, // Propriedade enviada diretamente para o frontend
@@ -48,15 +99,17 @@ export function formatarProduto(produto: any) {
 }
 
 export const produtoController = {
-
   async criar(req: Request, res: Response) {
     try {
-      // 1. Extrair os campos do req.body, incluindo o isNovidade e ncm
       const { nome, preco, descricao, categoryId, genero, ncm, tamanhos, coresMapeamentoImagens, isNovidade } = req.body;
-      
+
       const arquivos = (req.files as Express.Multer.File[]) || [];
 
-      const rawAdminId = (req as any).admin?.id || (req as any).admin?.adminId || (req as any).user?.id || (req as any).user?.adminId;
+      const rawAdminId =
+        (req as any).admin?.id ||
+        (req as any).admin?.adminId ||
+        (req as any).user?.id ||
+        (req as any).user?.adminId;
       const adminId = rawAdminId ? Number(rawAdminId) : null;
 
       if (!nome || preco === undefined || !categoryId) {
@@ -90,7 +143,6 @@ export const produtoController = {
         return res.status(400).json({ message: 'O produto deve conter pelo menos uma variação de cor e tamanho.' });
       }
 
-      // 2. Conversão segura do isNovidade vindo do FormData
       const isNovidadeBoolean = isNovidade === 'true' || isNovidade === true;
 
       const coresUnicasSet = new Set<string>();
@@ -99,26 +151,26 @@ export const produtoController = {
       });
 
       const coresIdsArray = Array.from(coresUnicasSet);
-      const baseUrl = `${req.protocol}://${req.get('host')}`;
+      const baseUrl = obterBaseUrl(req);
       const imagensCreatePayload: { url: string; corId: string; ordem: number }[] = [];
 
       for (const corId of coresIdsArray) {
         const keyFiles = `imagens_${corId}`;
-        const arquivosDaCor = arquivos.filter(file => file.fieldname === keyFiles);
+        const arquivosDaCor = arquivos.filter((file) => file.fieldname === keyFiles);
 
         if (arquivosDaCor.length === 0) {
-          return res.status(400).json({ message: `A cor selecionada precisa ter pelo menos 1 imagem obrigatória.` });
+          return res.status(400).json({ message: 'A cor selecionada precisa ter pelo menos 1 imagem obrigatória.' });
         }
 
         if (arquivosDaCor.length > 6) {
-          return res.status(400).json({ message: `Cada cor pode ter no máximo 6 imagens.` });
+          return res.status(400).json({ message: 'Cada cor pode ter no máximo 6 imagens.' });
         }
 
         arquivosDaCor.forEach((file, index) => {
           imagensCreatePayload.push({
             url: `${baseUrl}/uploads/${file.filename}`,
-            corId: corId,
-            ordem: index
+            corId,
+            ordem: index,
           });
         });
       }
@@ -132,7 +184,7 @@ export const produtoController = {
           genero: genero || 'Unissex',
           ncm: ncmResultado.valor,
           isVisible: false,
-          isNovidade: isNovidadeBoolean, // 3. Salva a flag de novidade no banco
+          isNovidade: isNovidadeBoolean,
           criadoPorId: adminId,
           atualizadoPorId: adminId,
           estoques: {
@@ -150,25 +202,26 @@ export const produtoController = {
           categoria: true,
           estoques: { include: { tamanho: true, cor: true } },
           imagens: { include: { cor: true }, orderBy: { ordem: 'asc' } },
-          criadoPor: true,    
-          atualizadoPor: true,
+          criadoPor: { select: ADMIN_PUBLIC_SELECT },
+          atualizadoPor: { select: ADMIN_PUBLIC_SELECT },
         },
       });
 
       if (adminId) {
         await prisma.logAtividade.create({
           data: {
-            adminId: adminId,
-            acao: `Cadastrou o produto "${nome}" com imagens separadas por cor`
-          }
+            adminId,
+            acao: `Cadastrou o produto "${nome}" com imagens separadas por cor`,
+          },
         });
       }
 
       const produtoFormatado = formatarProduto(novoProduto);
 
-      const io = (req as any).io;
+      const io = obterSocketServer(req);
       if (io) {
         io.emit('produtoAtualizado', produtoFormatado);
+        io.emit('produto-atualizado', produtoFormatado);
       }
 
       return res.status(201).json(produtoFormatado);
@@ -184,7 +237,7 @@ export const produtoController = {
         include: {
           categoria: true,
           imagens: {
-            include: { cor: true }
+            include: { cor: true },
           },
           estoques: {
             include: {
@@ -192,23 +245,21 @@ export const produtoController = {
               cor: true,
             },
           },
-          criadoPor: true,    
-          atualizadoPor: true,
-          
-          // 👈 Busca a relação de itens de pedidos que foram pagos
+          criadoPor: { select: ADMIN_PUBLIC_SELECT },
+          atualizadoPor: { select: ADMIN_PUBLIC_SELECT },
           itemPedidos: {
             where: {
               pedido: {
-                status: "PAGO"
-              }
+                status: 'PAGO',
+              },
             },
             select: {
-              quantidade: true
-            }
-          }
+              quantidade: true,
+            },
+          },
         },
         orderBy: {
-          createdAt: "desc",
+          createdAt: 'desc',
         },
       });
 
@@ -233,7 +284,7 @@ export const produtoController = {
         include: {
           categoria: true,
           imagens: {
-            include: { cor: true }
+            include: { cor: true },
           },
           estoques: {
             include: {
@@ -241,20 +292,18 @@ export const produtoController = {
               cor: true,
             },
           },
-          criadoPor: true,    
-          atualizadoPor: true,
-          
-          // 👈 Busca a contagem de vendas para a tela de detalhes
+          criadoPor: { select: ADMIN_PUBLIC_SELECT },
+          atualizadoPor: { select: ADMIN_PUBLIC_SELECT },
           itemPedidos: {
             where: {
               pedido: {
-                status: "PAGO"
-              }
+                status: 'PAGO',
+              },
             },
             select: {
-              quantidade: true
-            }
-          }
+              quantidade: true,
+            },
+          },
         },
       });
 
@@ -273,11 +322,15 @@ export const produtoController = {
   async atualizar(req: Request, res: Response) {
     try {
       const id = Array.isArray(req.params.id) ? req.params.id[0] : String(req.params.id);
-      
+
       const { nome, preco, descricao, categoryId, genero, ncm, tamanhos, coresMapeamentoImagens, isVisible, isNovidade } = req.body;
       const arquivos = (req.files as Express.Multer.File[]) || [];
 
-      const rawAdminId = (req as any).admin?.id || (req as any).admin?.adminId || (req as any).user?.id || (req as any).user?.adminId;
+      const rawAdminId =
+        (req as any).admin?.id ||
+        (req as any).admin?.adminId ||
+        (req as any).user?.id ||
+        (req as any).user?.adminId;
       const adminId = rawAdminId ? Number(rawAdminId) : null;
 
       if (!id) {
@@ -286,7 +339,7 @@ export const produtoController = {
 
       const produtoExistente = await prisma.produto.findUnique({
         where: { id },
-        include: { imagens: true, estoques: true, categoria: true }
+        include: { imagens: true, estoques: true, categoria: true },
       });
 
       if (!produtoExistente) {
@@ -318,16 +371,17 @@ export const produtoController = {
       });
       const coresIdsArray = Array.from(coresUnicasSet);
 
-      const imagensMantidasParsed = typeof coresMapeamentoImagens === 'string'
-        ? JSON.parse(coresMapeamentoImagens)
-        : (coresMapeamentoImagens || {});
+      const imagensMantidasParsed =
+        typeof coresMapeamentoImagens === 'string'
+          ? JSON.parse(coresMapeamentoImagens)
+          : coresMapeamentoImagens || {};
 
-      const baseUrl = `${req.protocol}://${req.get('host')}`;
+      const baseUrl = obterBaseUrl(req);
       const novasImagensCreatePayload: { url: string; corId: string; ordem: number }[] = [];
 
       for (const corId of coresIdsArray) {
         const keyFiles = `imagens_${corId}`;
-        const arquivosDaCor = arquivos.filter(file => file.fieldname === keyFiles);
+        const arquivosDaCor = arquivos.filter((file) => file.fieldname === keyFiles);
         const mantidasDaCor = imagensMantidasParsed[corId] || [];
 
         let ordemGlobalCor = 0;
@@ -335,45 +389,43 @@ export const produtoController = {
         mantidasDaCor.forEach((urlMantida: string) => {
           novasImagensCreatePayload.push({
             url: urlMantida,
-            corId: corId,
-            ordem: ordemGlobalCor++
+            corId,
+            ordem: ordemGlobalCor++,
           });
         });
 
-        arquivosDaCor.forEach(file => {
+        arquivosDaCor.forEach((file) => {
           novasImagensCreatePayload.push({
             url: `${baseUrl}/uploads/${file.filename}`,
-            corId: corId,
-            ordem: ordemGlobalCor++
+            corId,
+            ordem: ordemGlobalCor++,
           });
         });
 
-        const totalImagensCor = novasImagensCreatePayload.filter(img => img.corId === corId).length;
+        const totalImagensCor = novasImagensCreatePayload.filter((img) => img.corId === corId).length;
 
         if (totalImagensCor === 0) {
-          return res.status(400).json({ message: `A cor selecionada precisa ter pelo menos 1 imagem obrigatória.` });
+          return res.status(400).json({ message: 'A cor selecionada precisa ter pelo menos 1 imagem obrigatória.' });
         }
 
         if (totalImagensCor > 6) {
-          return res.status(400).json({ message: `Cada cor pode ter no máximo 6 imagens.` });
+          return res.status(400).json({ message: 'Cada cor pode ter no máximo 6 imagens.' });
         }
       }
 
-      const isVisibleParsed = isVisible !== undefined 
-        ? (isVisible === 'true' || isVisible === true) 
-        : produtoExistente.isVisible;
+      const isVisibleParsed =
+        isVisible !== undefined ? isVisible === 'true' || isVisible === true : produtoExistente.isVisible;
 
-      const isNovidadeParsed = isNovidade !== undefined 
-        ? (isNovidade === 'true' || isNovidade === true) 
-        : produtoExistente.isNovidade;
+      const isNovidadeParsed =
+        isNovidade !== undefined ? isNovidade === 'true' || isNovidade === true : produtoExistente.isNovidade;
 
       const produtoAtualizado = await prisma.$transaction(async (tx) => {
         await tx.produtoImagem.deleteMany({
-          where: { produtoId: id }
+          where: { produtoId: id },
         });
 
         await tx.produtoEstoque.deleteMany({
-          where: { produtoId: id }
+          where: { produtoId: id },
         });
 
         return await tx.produto.update({
@@ -403,14 +455,14 @@ export const produtoController = {
             categoria: true,
             estoques: { include: { tamanho: true, cor: true } },
             imagens: { include: { cor: true }, orderBy: { ordem: 'asc' } },
-            criadoPor: true,
-            atualizadoPor: true,
+            criadoPor: { select: ADMIN_PUBLIC_SELECT },
+            atualizadoPor: { select: ADMIN_PUBLIC_SELECT },
             itemPedidos: {
               where: {
-                pedido: { status: "PAGO" }
+                pedido: { status: 'PAGO' },
               },
-              select: { quantidade: true }
-            }
+              select: { quantidade: true },
+            },
           },
         });
       });
@@ -418,17 +470,18 @@ export const produtoController = {
       if (adminId) {
         await prisma.logAtividade.create({
           data: {
-            adminId: adminId,
-            acao: `Atualizou o produto "${nome}" com novas cores/estoques e ordenação de imagens`
-          }
+            adminId,
+            acao: `Atualizou o produto "${nome}" com novas cores/estoques e ordenação de imagens`,
+          },
         });
       }
 
       const produtoFormatado = formatarProduto(produtoAtualizado);
 
-      const io = (req as any).io;
+      const io = obterSocketServer(req);
       if (io) {
         io.emit('produtoAtualizado', produtoFormatado);
+        io.emit('produto-atualizado', produtoFormatado);
       }
 
       return res.status(200).json(produtoFormatado);
@@ -453,7 +506,6 @@ export const produtoController = {
 
       const precoOriginal = Number(produto.preco);
       let precoPromocional = 0;
-      let percentualCalculado = 0;
 
       if (discountType === 'percentual') {
         const percentual = Number(promoValue);
@@ -461,13 +513,11 @@ export const produtoController = {
           return res.status(400).json({ message: 'Percentual de desconto inválido.' });
         }
         precoPromocional = precoOriginal * (1 - percentual / 100);
-        percentualCalculado = percentual;
       } else if (discountType === 'fixo') {
         precoPromocional = Number(promoValue);
         if (isNaN(precoPromocional) || precoPromocional < 0 || precoPromocional >= precoOriginal) {
           return res.status(400).json({ message: 'Preço promocional fixo inválido.' });
         }
-        percentualCalculado = Math.round(((precoOriginal - precoPromocional) / precoOriginal) * 100);
       } else {
         return res.status(400).json({ message: 'Tipo de desconto inválido.' });
       }
@@ -476,7 +526,7 @@ export const produtoController = {
         where: { id },
         data: {
           temOferta: true,
-          precoPromocional: precoPromocional.toFixed(2)
+          precoPromocional: precoPromocional.toFixed(2),
         },
         include: {
           categoria: true,
@@ -484,29 +534,29 @@ export const produtoController = {
           estoques: {
             include: {
               tamanho: true,
-              cor: true
-            }
+              cor: true,
+            },
           },
           itemPedidos: {
             where: {
-              pedido: { status: "PAGO" }
+              pedido: { status: 'PAGO' },
             },
-            select: { quantidade: true }
-          }
-        }
+            select: { quantidade: true },
+          },
+        },
       });
 
       const produtoComDesconto = formatarProduto(produtoAtualizado);
 
-      const io = getIO();
+      const io = obterSocketServer(req);
       if (io) {
         io.emit('produtoAtualizado', produtoComDesconto);
         io.emit('produto-atualizado', produtoComDesconto);
       }
 
-      return res.status(200).json({ 
+      return res.status(200).json({
         message: 'Oferta configurada com sucesso!',
-        produto: produtoComDesconto 
+        produto: produtoComDesconto,
       });
     } catch (error) {
       console.error('Erro ao configurar oferta:', error);
@@ -525,34 +575,35 @@ export const produtoController = {
 
       const produtoAtualizado = await prisma.produto.update({
         where: { id },
-        data: { 
-          isVisible: Boolean(isVisible) 
+        data: {
+          isVisible: Boolean(isVisible),
         },
         include: {
           categoria: true,
           estoques: { include: { tamanho: true, cor: true } },
           imagens: { include: { cor: true } },
-          criadoPor: true,    
-          atualizadoPor: true,
+          criadoPor: { select: ADMIN_PUBLIC_SELECT },
+          atualizadoPor: { select: ADMIN_PUBLIC_SELECT },
           itemPedidos: {
             where: {
-              pedido: { status: "PAGO" }
+              pedido: { status: 'PAGO' },
             },
-            select: { quantidade: true }
-          }
+            select: { quantidade: true },
+          },
         },
       });
 
       const produtoFormatado = formatarProduto(produtoAtualizado);
 
-      const io = (req as any).io;
+      const io = obterSocketServer(req);
       if (io) {
         io.emit('produtoAtualizado', produtoFormatado);
+        io.emit('produto-atualizado', produtoFormatado);
       }
 
-      return res.status(200).json({ 
-        message: 'Visibilidade atualizada com sucesso!', 
-        produto: produtoFormatado 
+      return res.status(200).json({
+        message: 'Visibilidade atualizada com sucesso!',
+        produto: produtoFormatado,
       });
     } catch (error) {
       console.error('Erro ao atualizar visibilidade:', error);
@@ -570,7 +621,10 @@ export const produtoController = {
 
       const produtoExiste = await prisma.produto.findUnique({
         where: { id },
-        include: { estoques: true }
+        include: {
+          estoques: true,
+          imagens: true,
+        },
       });
 
       if (!produtoExiste) {
@@ -578,27 +632,56 @@ export const produtoController = {
       }
 
       const movimentacoesCount = await prisma.movimentacaoEstoque.count({
-        where: { produtoId: id }
+        where: { produtoId: id },
       });
+
+      const io = obterSocketServer(req);
 
       if (movimentacoesCount === 0) {
         await prisma.produto.delete({
-          where: { id }
+          where: { id },
         });
+
+        await removerArquivosUploads((produtoExiste.imagens || []).map((img) => img.url));
+
+        if (io) {
+          io.emit('produtoExcluido', { id });
+          io.emit('produto-excluido', { id });
+        }
 
         return res.status(200).json({ message: 'Produto excluído permanentemente com sucesso.' });
       } else {
         const produtoInativado = await prisma.produto.update({
           where: { id },
-          data: { 
-            ativo: false, 
-            isVisible: false 
-          }
+          data: {
+            ativo: false,
+            isVisible: false,
+          },
+          include: {
+            categoria: true,
+            imagens: { include: { cor: true } },
+            estoques: { include: { tamanho: true, cor: true } },
+            criadoPor: { select: ADMIN_PUBLIC_SELECT },
+            atualizadoPor: { select: ADMIN_PUBLIC_SELECT },
+            itemPedidos: {
+              where: {
+                pedido: { status: 'PAGO' },
+              },
+              select: { quantidade: true },
+            },
+          },
         });
 
-        return res.status(200).json({ 
-          message: 'O produto possui histórico de movimentações e foi desativado com sucesso.', 
-          produto: produtoInativado 
+        const produtoFormatado = formatarProduto(produtoInativado);
+
+        if (io) {
+          io.emit('produtoAtualizado', produtoFormatado);
+          io.emit('produto-atualizado', produtoFormatado);
+        }
+
+        return res.status(200).json({
+          message: 'O produto possui histórico de movimentações e foi desativado com sucesso.',
+          produto: produtoFormatado,
         });
       }
     } catch (error) {
@@ -617,15 +700,36 @@ export const produtoController = {
 
       const produtoReativado = await prisma.produto.update({
         where: { id },
-        data: { 
+        data: {
           ativo: true,
-          isVisible: true 
-        }
+          isVisible: true,
+        },
+        include: {
+          categoria: true,
+          imagens: { include: { cor: true } },
+          estoques: { include: { tamanho: true, cor: true } },
+          criadoPor: { select: ADMIN_PUBLIC_SELECT },
+          atualizadoPor: { select: ADMIN_PUBLIC_SELECT },
+          itemPedidos: {
+            where: {
+              pedido: { status: 'PAGO' },
+            },
+            select: { quantidade: true },
+          },
+        },
       });
 
-      return res.status(200).json({ 
-        message: 'Produto reativado com sucesso!', 
-        produto: produtoReativado 
+      const produtoFormatado = formatarProduto(produtoReativado);
+
+      const io = obterSocketServer(req);
+      if (io) {
+        io.emit('produtoAtualizado', produtoFormatado);
+        io.emit('produto-atualizado', produtoFormatado);
+      }
+
+      return res.status(200).json({
+        message: 'Produto reativado com sucesso!',
+        produto: produtoFormatado,
       });
     } catch (error) {
       console.error('Erro ao reativar produto:', error);

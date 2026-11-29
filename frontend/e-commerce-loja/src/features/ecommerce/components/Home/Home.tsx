@@ -228,10 +228,14 @@ export const Home: React.FC = () => {
     const handleProductUpdate = (produtoAlterado: Product) => {
       const normalized = normalizeProductImages(produtoAlterado);
       setProducts(prevProducts => {
-        const index = prevProducts.findIndex(p => p.id === normalized.id);
+        const index = prevProducts.findIndex(p => String(p.id) === String(normalized.id));
 
-        if (normalized.isVisible === false || normalized.ativoGeral === false) {
-          return prevProducts.filter(p => p.id !== normalized.id);
+        if (
+          normalized.isVisible === false ||
+          normalized.ativoGeral === false ||
+          normalized.ativo === false
+        ) {
+          return prevProducts.filter(p => String(p.id) !== String(normalized.id));
         }
 
         if (index > -1) {
@@ -244,12 +248,25 @@ export const Home: React.FC = () => {
       });
     };
 
+    const handleProductDelete = (payload: { id?: string | number } | string | number) => {
+      const deletedId = typeof payload === 'object' && payload !== null ? payload.id : payload;
+      if (!deletedId) return;
+
+      setProducts(prevProducts =>
+        prevProducts.filter(p => String(p.id) !== String(deletedId))
+      );
+    };
+
     socket.on('produtoAtualizado', handleProductUpdate);
     socket.on('produto-atualizado', handleProductUpdate);
+    socket.on('produtoExcluido', handleProductDelete);
+    socket.on('produto-excluido', handleProductDelete);
 
     return () => {
       socket.off('produtoAtualizado', handleProductUpdate);
       socket.off('produto-atualizado', handleProductUpdate);
+      socket.off('produtoExcluido', handleProductDelete);
+      socket.off('produto-excluido', handleProductDelete);
       socket.disconnect();
     };
   }, []);
@@ -402,7 +419,7 @@ export const Home: React.FC = () => {
 
   const filteredProducts = products.filter(p => {
     if (p.isVisible !== true) return false;
-    if (p.ativoGeral === false) return false;
+    if (p.ativoGeral === false || p.ativo === false) return false;
 
     const matchesSearch = p.nome.toLowerCase().includes(searchTerm.toLowerCase()) ||
                           (p.descricao && p.descricao.toLowerCase().includes(searchTerm.toLowerCase()));

@@ -5,24 +5,38 @@ exports.socketMiddleware = socketMiddleware;
 exports.getIO = getIO;
 const socket_io_1 = require("socket.io");
 let io;
+function normalizeOrigin(origin) {
+    return typeof origin === 'string' ? origin.trim().replace(/\/+$/, '') : '';
+}
 function getAllowedOrigins() {
     const extraOrigins = (process.env.CORS_ORIGINS || '')
         .split(',')
-        .map((origin) => origin.trim())
+        .map((origin) => normalizeOrigin(origin))
         .filter(Boolean);
     return Array.from(new Set([
         'http://localhost:5173',
         'http://localhost:5174',
-        process.env.FRONTEND_URL,
-        process.env.ADMIN_URL,
+        normalizeOrigin(process.env.FRONTEND_URL),
+        normalizeOrigin(process.env.ADMIN_URL),
         ...extraOrigins,
-    ].filter((origin) => Boolean(origin && origin.trim()))));
+    ].filter(Boolean)));
 }
 function initSocket(server) {
     io = new socket_io_1.Server(server, {
         cors: {
-            origin: getAllowedOrigins(),
-            methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+            origin: (origin, callback) => {
+                const allowed = getAllowedOrigins();
+                const cleanOrigin = normalizeOrigin(origin);
+                // Permite requisições sem Origin (ex.: healthcheck/server-to-server) ou origens na allowlist
+                if (!cleanOrigin || allowed.includes(cleanOrigin)) {
+                    callback(null, true);
+                }
+                else {
+                    console.warn(`Socket.IO bloqueou origem não autorizada: ${origin}`);
+                    callback(new Error(`Origem não permitida pelo CORS: ${origin}`));
+                }
+            },
+            methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
             credentials: true,
         },
         transports: ['polling', 'websocket'], // O polling deve vir primeiro para o Cloudflare Tunnel fazer o upgrade seguro
