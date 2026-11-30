@@ -6,6 +6,7 @@ import { CupomManager } from './cupons/CupomManager';
 import { RelatorioVendas } from './components/relatorios/RelatorioVendas';
 import { ClienteFichaModal, type ClienteResumoCrm } from './components/ClienteFichaModal/ClienteFichaModal';
 import { VendaBalcaoModal } from './components/VendaBalcaoModal/VendaBalcaoModal';
+import { PosVendaPedidoBox } from './components/PosVendaPedidoBox/PosVendaPedidoBox';
 import { triggerAdminSessionExpired } from '../../App';
 
 const NCM_PADRAO = '61112000';
@@ -183,6 +184,7 @@ interface Pedido {
   status:
     | 'PENDENTE'
     | 'PAGO'
+    | 'ESTORNO_PARCIAL'
     | 'EM_SEPARACAO'
     | 'ENVIADO'
     | 'ENTREGUE'
@@ -385,7 +387,7 @@ export const AdminDashboard: React.FC = () => {
   const [tipoEstorno, setTipoEstorno] = useState<'TOTAL' | 'PARCIAL'>('TOTAL');
   const [valorEstornoParcial, setValorEstornoParcial] = useState<string>('');
   const [motivoCancelamentoInput, setMotivoCancelamentoInput] = useState<string>('');
-  const [devolverAoEstoque, setDevolverAoEstoque] = useState<boolean>(true);
+  const [devolverAoEstoque, setDevolverAoEstoque] = useState<boolean>(false);
   const [processandoEstorno, setProcessandoEstorno] = useState<boolean>(false);
 
   // Estados Bloco 3 — Tarefa 7 (Pagamento Aprovado Após 48h)
@@ -777,7 +779,7 @@ export const AdminDashboard: React.FC = () => {
     setTipoEstorno('TOTAL');
     setValorEstornoParcial(saldoDisponivel.toFixed(2));
     setMotivoCancelamentoInput('');
-    setDevolverAoEstoque(pedido.status !== 'PAGO_APOS_EXPIRACAO');
+    setDevolverAoEstoque(false);
     setCancelRefundModalOpen(true);
   };
 
@@ -1185,7 +1187,7 @@ export const AdminDashboard: React.FC = () => {
     if (
       novoStatus === 'CANCELADO' &&
       pedidoAtual &&
-      ['PAGO', 'EM_SEPARACAO', 'ENVIADO', 'PAGO_APOS_EXPIRACAO'].includes(pedidoAtual.status)
+      ['PAGO', 'ESTORNO_PARCIAL', 'EM_SEPARACAO', 'ENVIADO', 'PAGO_APOS_EXPIRACAO'].includes(pedidoAtual.status)
     ) {
       abrirModalCancelamentoEstorno(pedidoAtual);
       return;
@@ -2367,6 +2369,8 @@ export const AdminDashboard: React.FC = () => {
         return <span className={`${styles.orderStatusBadge} ${styles.statusPendente}`}>⏳ Pendente</span>;
       case 'PAGO':
         return <span className={`${styles.orderStatusBadge} ${styles.statusPago}`}>💳 Pago</span>;
+      case 'ESTORNO_PARCIAL':
+        return <span className={`${styles.orderStatusBadge} ${styles.statusEstornoParcial}`}>↩️ Estorno Parcial</span>;
       case 'EM_SEPARACAO':
         return <span className={`${styles.orderStatusBadge} ${styles.statusSeparacao}`}>📦 Em Separação</span>;
       case 'ENVIADO':
@@ -3034,6 +3038,7 @@ export const AdminDashboard: React.FC = () => {
                   <option value="PAGO_APOS_EXPIRACAO">🚨 Pago Após 48h (Crítico)</option>
                   <option value="PENDENTE">⏳ Pendentes</option>
                   <option value="PAGO">💳 Pagos</option>
+                  <option value="ESTORNO_PARCIAL">↩️ Estorno Parcial</option>
                   <option value="EM_SEPARACAO">📦 Em Separação</option>
                   <option value="ENVIADO">🚚 Enviados</option>
                   <option value="ENTREGUE">✅ Entregues</option>
@@ -3109,7 +3114,7 @@ export const AdminDashboard: React.FC = () => {
                         const isPJ = pedido.tipoFaturamento === 'PJ';
                         const docFormatado = formatarDocumentoAdmin(pedido.cpf || pedido.clienteCpf, pedido.tipoFaturamento);
                         const estaSelecionado = pedidosSelecionados.includes(pedido.id);
-                        const podeEstornar = ['PAGO', 'EM_SEPARACAO', 'ENVIADO', 'PAGO_APOS_EXPIRACAO'].includes(pedido.status);
+                        const podeEstornar = ['PAGO', 'ESTORNO_PARCIAL', 'EM_SEPARACAO', 'ENVIADO', 'PAGO_APOS_EXPIRACAO'].includes(pedido.status);
 
                         return (
                           <tr
@@ -3179,6 +3184,7 @@ export const AdminDashboard: React.FC = () => {
                                 )}
                                 <option value="PENDENTE">Pendente</option>
                                 <option value="PAGO">Pago</option>
+                                <option value="ESTORNO_PARCIAL">Estorno Parcial</option>
                                 <option value="EM_SEPARACAO">Em Separação</option>
                                 <option value="ENVIADO">Enviado</option>
                                 <option value="ENTREGUE">Entregue</option>
@@ -3232,7 +3238,7 @@ export const AdminDashboard: React.FC = () => {
                     <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexShrink: 0, flexWrap: 'wrap' }}>
                       {renderBadgeStatusPedido(selectedOrderDetails.status)}
                       {renderBadgeStatusNfe(selectedOrderDetails)}
-                      {['PAGO', 'EM_SEPARACAO', 'ENVIADO', 'PAGO_APOS_EXPIRACAO'].includes(selectedOrderDetails.status) && (
+                      {['PAGO', 'ESTORNO_PARCIAL', 'EM_SEPARACAO', 'ENVIADO', 'PAGO_APOS_EXPIRACAO'].includes(selectedOrderDetails.status) && (
                         <button
                           type="button"
                           className={styles.btnRefundDanger}
@@ -3937,6 +3943,25 @@ export const AdminDashboard: React.FC = () => {
                       })()}
                     </div>
 
+                    {/* ============================================================
+                        FLXUO PÓS-VENDA: DEVOLUÇÃO POR ITEM, REPOSIÇÃO MANUAL & BLING
+                       ============================================================ */}
+                    <PosVendaPedidoBox
+                      pedido={selectedOrderDetails}
+                      apiUrl={API_URL}
+                      adminFetch={adminFetch}
+                      onEmitirNovaNfe={handleEmitirNfePedido}
+                      onSucessoOperacao={async () => {
+                        await Promise.all([
+                          carregarPedidos(),
+                          carregarProdutos(),
+                          carregarMovimentacoes(),
+                          carregarDashboard(),
+                          carregarLogsAtividade(),
+                        ]);
+                      }}
+                    />
+
                     <div className={styles.orderInfoBlock}>
                       <h4 className={styles.orderInfoTitle}>⏱️ Histórico de Status</h4>
                       {selectedOrderDetails.historicoStatus && selectedOrderDetails.historicoStatus.length > 0 ? (
@@ -4066,7 +4091,7 @@ export const AdminDashboard: React.FC = () => {
                               checked={devolverAoEstoque}
                               onChange={e => setDevolverAoEstoque(e.target.checked)}
                             />
-                            Devolver itens deste pedido ao produtoEstoque e registrar movimentação
+                            Repor itens deste pedido ao estoque manualmente (somente se não expedido ou conferido)
                           </label>
                         )}
 

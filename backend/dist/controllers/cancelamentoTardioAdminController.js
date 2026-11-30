@@ -29,9 +29,29 @@ function extrairAdminId(req) {
 function roundMoney(value) {
     return Number(Number(value || 0).toFixed(2));
 }
+function calcularTotalJaEstornadoNoHistorico(historicoStatus = []) {
+    let totalEstornado = 0;
+    for (const h of historicoStatus) {
+        const obs = String(h?.observacao || '');
+        const matches = obs.match(/Estorno(?:\s+parcial|\s+total)?\s+de\s+R\$\s*([\d.,]+)/gi);
+        if (matches) {
+            for (const m of matches) {
+                const numStr = m
+                    .replace(/.*R\$\s*/i, '')
+                    .replace(/\./g, '')
+                    .replace(',', '.');
+                const val = Number(numStr);
+                if (!Number.isNaN(val) && val > 0) {
+                    totalEstornado += val;
+                }
+            }
+        }
+    }
+    return roundMoney(totalEstornado);
+}
 async function obterOuCriarMotivoEstoque(tx, tipo) {
     const nomes = tipo === 'ENTRADA'
-        ? ['Cancelamento de Pedido', 'Estorno / Cancelamento Admin', 'Devolução']
+        ? ['Estorno ou Cancelamento de Pedido', 'Devolução de Clientes', 'Cancelamento de Pedido']
         : ['Saída por Pedido / Ajuste Tardio', 'Ajuste de Pedido Admin', 'Venda / Reserva'];
     const existente = await tx.motivoEstoque.findFirst({
         where: {
@@ -43,8 +63,27 @@ async function obterOuCriarMotivoEstoque(tx, tipo) {
         return existente;
     return tx.motivoEstoque.create({
         data: {
-            nome: tipo === 'ENTRADA' ? 'Cancelamento de Pedido' : 'Saída por Pedido / Ajuste Tardio',
+            nome: tipo === 'ENTRADA'
+                ? 'Estorno ou Cancelamento de Pedido'
+                : 'Saída por Pedido / Ajuste Tardio',
             tipo,
+            ativo: true,
+        },
+    });
+}
+async function obterOuCriarMotivoEstoqueExato(tx, nomeMotivo) {
+    const existente = await tx.motivoEstoque.findFirst({
+        where: {
+            tipo: 'ENTRADA',
+            nome: nomeMotivo,
+        },
+    });
+    if (existente)
+        return existente;
+    return tx.motivoEstoque.create({
+        data: {
+            nome: nomeMotivo,
+            tipo: 'ENTRADA',
             ativo: true,
         },
     });
@@ -161,6 +200,339 @@ function verificarEstoqueJaFoiLiberadoPorExpiracao(historicoStatus = []) {
         String(h.observacao || '').toLowerCase().includes('reserva de estoque liberada'));
 }
 exports.cancelamentoTardioAdminController = {
+    // POST /api/pedidos/:id/simular-pos-venda
+    async simularOperacao(req, res) {
+        try {
+            const pedidoId = String(req.params.id);
+            const { fluxo = 'DEVOLUCAO_POS_ENVIO', itens = [], incluirFreteNoEstorno, } = req.body;
+            const pedido = await prisma_1.prisma.pedido.findUnique({
+                where: { id: pedidoId },
+                include: {
+                    itens: { include: { produto: true, cor: true, tamanho: true } },
+                    historicoStatus: { orderBy: { data: 'asc' } },
+                },
+            });
+            if (!pedido) {
+                return res.status(404).json({ message: 'Pedido não encontrado.' });
+            }
+            const mapaQtd = new Map();
+            for (const it of itens || []) {
+                mapaQtd.set(String(it.itemId), Math.max(0, Math.floor(Number(it.quantidadeOperacao || 0))));
+            }
+            let subtotalOperacao = 0;
+            let subtotalRestante = 0;
+            let totalUnidadesOriginais = 0;
+            let totalUnidadesOperacao = 0;
+            const detalhesItens = pedido.itens.map((item) => {
+                const qtdOriginal = Number(item.quantidade || 0);
+                const precoUnit = roundMoney(Number(item.precoUnitario || 0));
+                const qtdOp = Math.min(qtdOriginal, mapaQtd.get(item.id) ?? 0);
+                const qtdRestante = Math.max(0, qtdOriginal - qtdOp);
+                totalUnidadesOriginais += qtdOriginal;
+                totalUnidadesOperacao += qtdOp;
+                subtotalOperacao = roundMoney(subtotalOperacao + precoUnit * qtdOp);
+                subtotalRestante = roundMoney(subtotalRestante + precoUnit * qtdRestante);
+                return {
+                    itemId: item.id,
+                    nomeProduto: item.produto?.nome || item.nomeProduto,
+                    corNome: item.cor?.nome || 'Padrão',
+                    tamanho: item.tamanho?.nome || 'Único',
+                    quantidadeOriginal: qtdOriginal,
+                    quantidadeOperacao: qtdOp,
+                    quantidadeRestante: qtdRestante,
+                    precoUnitario: precoUnit,
+                    valorOperacao: roundMoney(precoUnit * qtdOp),
+                    valorRestante: roundMoney(precoUnit * qtdRestante),
+                };
+            });
+            const operacaoTotalItens = totalUnidadesOriginais > 0 && totalUnidadesOperacao === totalUnidadesOriginais;
+            const fretePedido = roundMoney(Number(pedido.valorFrete || 0));
+            const valorOriginalPedido = roundMoney(Number(pedido.valorTotal || 0));
+            const incluirFrete = incluirFreteNoEstorno !== undefined
+                ? Boolean(incluirFreteNoEstorno)
+                : operacaoTotalItens;
+            const valorFreteEstorno = incluirFrete ? fretePedido : 0;
+            const valorSugeridoEstornoBruto = roundMoney(subtotalOperacao + valorFreteEstorno);
+            const jaEstornado = calcularTotalJaEstornadoNoHistorico(pedido.historicoStatus);
+            const saldoMaximoEstornavel = Math.max(0, roundMoney(valorOriginalPedido - jaEstornado));
+            const valorSugeridoEstorno = Math.min(saldoMaximoEstornavel, valorSugeridoEstornoBruto);
+            const novoValorPedido = Math.max(0, roundMoney(subtotalRestante + (incluirFrete ? 0 : fretePedido)));
+            return res.status(200).json({
+                fluxo,
+                operacaoTotalItens,
+                valorOriginalPedido,
+                jaEstornado,
+                saldoMaximoEstornavel,
+                subtotalOperacao,
+                subtotalRestante,
+                fretePedido,
+                incluirFreteNoEstorno: incluirFrete,
+                valorFreteEstorno,
+                valorSugeridoEstorno,
+                novoValorPedido,
+                itens: detalhesItens,
+            });
+        }
+        catch (error) {
+            console.error('Erro ao simular operação pós-venda:', error);
+            return res.status(500).json({ message: 'Erro ao calcular simulação do pedido.' });
+        }
+    },
+    // POST /api/pedidos/:id/processar-pos-venda
+    async processarOperacao(req, res) {
+        try {
+            const pedidoId = String(req.params.id);
+            const body = req.body;
+            const fluxo = body.fluxo === 'CANCELAMENTO_ANTES_ENVIO'
+                ? 'CANCELAMENTO_ANTES_ENVIO'
+                : 'DEVOLUCAO_POS_ENVIO';
+            const motivoGeral = String(body.motivoGeral || '').trim();
+            if (!motivoGeral) {
+                return res.status(400).json({ message: 'Informe o motivo da operação.' });
+            }
+            if (!Array.isArray(body.itens) || body.itens.length === 0) {
+                return res.status(400).json({ message: 'Selecione ao menos um item para processar.' });
+            }
+            const adminId = extrairAdminId(req);
+            const pedido = await prisma_1.prisma.pedido.findUnique({
+                where: { id: pedidoId },
+                include: {
+                    itens: { include: { produto: true, cor: true, tamanho: true } },
+                    historicoStatus: { orderBy: { data: 'asc' } },
+                },
+            });
+            if (!pedido) {
+                return res.status(404).json({ message: 'Pedido não encontrado.' });
+            }
+            const mapaInput = new Map();
+            for (const it of body.itens) {
+                mapaInput.set(String(it.itemId), it);
+            }
+            let subtotalOperacao = 0;
+            let subtotalRestante = 0;
+            let totalUnidadesOriginais = 0;
+            let totalUnidadesOperacao = 0;
+            const itensPreparados = [];
+            for (const item of pedido.itens) {
+                const qtdOriginal = Number(item.quantidade || 0);
+                const precoUnit = roundMoney(Number(item.precoUnitario || 0));
+                const cfg = mapaInput.get(item.id);
+                const qtdOperacao = Math.max(0, Math.min(qtdOriginal, Math.floor(Number(cfg?.quantidadeOperacao || 0))));
+                const qtdRestante = Math.max(0, qtdOriginal - qtdOperacao);
+                totalUnidadesOriginais += qtdOriginal;
+                totalUnidadesOperacao += qtdOperacao;
+                subtotalOperacao = roundMoney(subtotalOperacao + precoUnit * qtdOperacao);
+                subtotalRestante = roundMoney(subtotalRestante + precoUnit * qtdRestante);
+                // Reposição estritamente manual: só ocorre quando reporEstoque === true
+                const reporEstoque = qtdOperacao > 0 && cfg?.reporEstoque === true;
+                const motivoPadrao = fluxo === 'CANCELAMENTO_ANTES_ENVIO'
+                    ? 'Estorno ou Cancelamento de Pedido'
+                    : 'Devolução de Clientes';
+                const motivoEstoque = cfg?.motivoEstoque === 'Devolução de Clientes' ||
+                    cfg?.motivoEstoque === 'Estorno ou Cancelamento de Pedido'
+                    ? cfg.motivoEstoque
+                    : motivoPadrao;
+                itensPreparados.push({
+                    item,
+                    qtdOriginal,
+                    qtdOperacao,
+                    qtdRestante,
+                    precoUnit,
+                    reporEstoque,
+                    motivoEstoque,
+                    avaliacaoObservacao: cfg?.avaliacaoObservacao?.trim(),
+                });
+            }
+            if (totalUnidadesOperacao <= 0) {
+                return res.status(400).json({
+                    message: 'Informe quantidade maior que zero em ao menos um item.',
+                });
+            }
+            const operacaoTotalItens = totalUnidadesOperacao === totalUnidadesOriginais;
+            const fretePedido = roundMoney(Number(pedido.valorFrete || 0));
+            const valorOriginalPedido = roundMoney(Number(pedido.valorTotal || 0));
+            const jaEstornado = calcularTotalJaEstornadoNoHistorico(pedido.historicoStatus);
+            const saldoMaximoEstornavel = Math.max(0, roundMoney(valorOriginalPedido - jaEstornado));
+            const incluirFrete = body.incluirFreteNoEstorno !== undefined
+                ? Boolean(body.incluirFreteNoEstorno)
+                : operacaoTotalItens;
+            const valorSugeridoEstorno = Math.min(saldoMaximoEstornavel, roundMoney(subtotalOperacao + (incluirFrete ? fretePedido : 0)));
+            const valorEstornoSolicitado = body.valorEstornoManual !== undefined && body.valorEstornoManual !== null
+                ? roundMoney(Number(body.valorEstornoManual))
+                : valorSugeridoEstorno;
+            if (valorEstornoSolicitado < 0 || valorEstornoSolicitado > saldoMaximoEstornavel) {
+                return res.status(400).json({
+                    message: `Valor de estorno inválido (R$ ${valorEstornoSolicitado.toFixed(2)}). Saldo máximo disponível para estorno: R$ ${saldoMaximoEstornavel.toFixed(2)}.`,
+                });
+            }
+            const deveEstornarMp = body.estornarNoMercadoPago !== false &&
+                valorEstornoSolicitado > 0 &&
+                Boolean(pedido.mpPaymentId);
+            let refundData = null;
+            if (deveEstornarMp && pedido.mpPaymentId) {
+                try {
+                    refundData = await estornarNoMercadoPago(String(pedido.mpPaymentId), valorEstornoSolicitado);
+                }
+                catch (mpErr) {
+                    const detalheMp = mpErr?.response?.data?.message ||
+                        mpErr?.response?.data?.cause?.[0]?.description ||
+                        mpErr?.message ||
+                        'Falha ao estornar no Mercado Pago.';
+                    return res.status(502).json({
+                        message: `Erro ao estornar no Mercado Pago: ${detalheMp}`,
+                        detalhes: mpErr?.response?.data || null,
+                    });
+                }
+            }
+            const valorEstornadoEfetivo = refundData?.amount !== undefined
+                ? roundMoney(Number(refundData.amount))
+                : deveEstornarMp
+                    ? valorEstornoSolicitado
+                    : 0;
+            const novoFretePedido = incluirFrete ? 0 : fretePedido;
+            const novoValorTotalPedido = Math.max(0, roundMoney(subtotalRestante + novoFretePedido));
+            // Mantém status coerente sem nunca reverter para PENDENTE
+            const statusAtualPedido = String(pedido.status || '');
+            let novoStatusPedido = statusAtualPedido;
+            if (operacaoTotalItens && fluxo === 'CANCELAMENTO_ANTES_ENVIO') {
+                novoStatusPedido = 'CANCELADO';
+            }
+            else if (valorEstornadoEfetivo > 0 || valorEstornoSolicitado > 0) {
+                novoStatusPedido =
+                    operacaoTotalItens && fluxo === 'DEVOLUCAO_POS_ENVIO'
+                        ? 'CANCELADO'
+                        : 'ESTORNO_PARCIAL';
+            }
+            else if (statusAtualPedido === 'PENDENTE') {
+                novoStatusPedido = operacaoTotalItens ? 'CANCELADO' : statusAtualPedido;
+            }
+            const pedidoAtualizado = await prisma_1.prisma.$transaction(async (tx) => {
+                const motivoClientes = await obterOuCriarMotivoEstoqueExato(tx, 'Devolução de Clientes');
+                const motivoCancelamento = await obterOuCriarMotivoEstoqueExato(tx, 'Estorno ou Cancelamento de Pedido');
+                const itensReposicaoLog = [];
+                const itensNaoRepostosLog = [];
+                for (const pItem of itensPreparados) {
+                    if (pItem.qtdOperacao > 0) {
+                        if (pItem.reporEstoque) {
+                            const registroEstoque = await buscarSaldoVariacao(tx, pItem.item.produtoId, pItem.item.tamanhoId, pItem.item.corId);
+                            if (registroEstoque) {
+                                await tx.produtoEstoque.update({
+                                    where: { id: registroEstoque.id },
+                                    data: { estoque: { increment: pItem.qtdOperacao } },
+                                });
+                            }
+                            const motivoRegistro = pItem.motivoEstoque === 'Devolução de Clientes'
+                                ? motivoClientes
+                                : motivoCancelamento;
+                            if (adminId) {
+                                await tx.movimentacaoEstoque.create({
+                                    data: {
+                                        produtoId: pItem.item.produtoId,
+                                        corNome: pItem.item.cor?.nome || 'Padrão',
+                                        tamanho: pItem.item.tamanho?.nome || 'Único',
+                                        tipo: 'ENTRADA',
+                                        quantidade: pItem.qtdOperacao,
+                                        motivoId: motivoRegistro.id,
+                                        adminId,
+                                    },
+                                });
+                            }
+                            itensReposicaoLog.push(`${pItem.qtdOperacao}x ${pItem.item.produto?.nome || pItem.item.nomeProduto} [Reposto: ${pItem.motivoEstoque}]`);
+                        }
+                        else {
+                            itensNaoRepostosLog.push(`${pItem.qtdOperacao}x ${pItem.item.produto?.nome || pItem.item.nomeProduto} [Sem reposição${pItem.avaliacaoObservacao ? ` - ${pItem.avaliacaoObservacao}` : ''}]`);
+                        }
+                    }
+                    if (pItem.qtdRestante > 0) {
+                        await tx.itemPedido.update({
+                            where: { id: pItem.item.id },
+                            data: { quantidade: pItem.qtdRestante },
+                        });
+                    }
+                    else if (pItem.qtdOperacao > 0) {
+                        await tx.itemPedido.delete({
+                            where: { id: pItem.item.id },
+                        });
+                    }
+                }
+                const partesObs = [
+                    fluxo === 'CANCELAMENTO_ANTES_ENVIO'
+                        ? 'Cancelamento/ajuste antes do envio'
+                        : 'Devolução pós-envio/entrega',
+                    `Motivo: ${motivoGeral}`,
+                ];
+                if (valorEstornadoEfetivo > 0) {
+                    partesObs.push(`Estorno ${operacaoTotalItens ? 'total' : 'parcial'} de R$ ${valorEstornadoEfetivo.toFixed(2)}${refundData?.id ? ` (Ref: ${refundData.id})` : ''}`);
+                }
+                if (itensReposicaoLog.length > 0) {
+                    partesObs.push(`Estoque reposto: ${itensReposicaoLog.join('; ')}`);
+                }
+                if (itensNaoRepostosLog.length > 0) {
+                    partesObs.push(`Não reposto ao estoque: ${itensNaoRepostosLog.join('; ')}`);
+                }
+                if (body.acaoFiscalBling && body.acaoFiscalBling !== 'NENHUMA') {
+                    partesObs.push(`Ação fiscal Bling: ${body.acaoFiscalBling}`);
+                }
+                const atualizado = await tx.pedido.update({
+                    where: { id: pedido.id },
+                    data: {
+                        status: novoStatusPedido,
+                        expiraEm: null,
+                        subtotal: roundMoney(subtotalRestante),
+                        valorFrete: novoFretePedido,
+                        valorTotal: novoValorTotalPedido,
+                        ...(refundData?.id ? { mpRefundId: String(refundData.id) } : {}),
+                        ...(novoStatusPedido === 'CANCELADO'
+                            ? {
+                                motivoCancelamento: motivoGeral,
+                                canceladoPorAdminId: adminId,
+                                dataCancelamento: new Date(),
+                            }
+                            : {}),
+                        historicoStatus: {
+                            create: {
+                                status: novoStatusPedido,
+                                observacao: partesObs.join(' | '),
+                            },
+                        },
+                    },
+                    include: {
+                        itens: {
+                            include: {
+                                produto: { include: { imagens: true } },
+                                cor: true,
+                                tamanho: true,
+                            },
+                        },
+                        endereco: true,
+                        enderecoFiscal: true,
+                        historicoStatus: { orderBy: { data: 'asc' } },
+                    },
+                });
+                await registrarLogAtividadeSeguro(tx, adminId, `Processou ${fluxo === 'CANCELAMENTO_ANTES_ENVIO' ? 'cancelamento/ajuste' : 'devolução'} no pedido #${pedido.numeroPedido}${valorEstornadoEfetivo > 0
+                    ? ` com estorno de R$ ${valorEstornadoEfetivo.toFixed(2)}`
+                    : ''}. Motivo: ${motivoGeral}`);
+                return atualizado;
+            });
+            emitirAtualizacaoPedidoSocket(pedidoAtualizado);
+            return res.status(200).json({
+                message: 'Operação pós-venda processada com sucesso!',
+                valorEstornado: valorEstornadoEfetivo,
+                novoValorPedido: novoValorTotalPedido,
+                refund: refundData,
+                pedido: {
+                    ...pedidoAtualizado,
+                    ...(0, notaFiscalController_1.formatarPedidoFiscal)(pedidoAtualizado),
+                },
+            });
+        }
+        catch (error) {
+            console.error('Erro ao processar operação pós-venda:', error);
+            return res.status(500).json({
+                message: error?.message || 'Erro interno ao processar devolução/cancelamento.',
+            });
+        }
+    },
     // POST /api/pedidos/:id/cancelar-com-estorno
     async cancelarComEstorno(req, res) {
         try {
@@ -199,7 +571,8 @@ exports.cancelamentoTardioAdminController = {
                 statusAtualStr === 'PAGO_APOS_EXPIRACAO';
             const ehEstornoParcial = tipoEstorno === 'PARCIAL' && valorEstorno !== undefined && valorEstorno !== null;
             const valorSolicitadoMp = ehEstornoParcial ? roundMoney(Number(valorEstorno)) : undefined;
-            if (ehEstornoParcial && (Number.isNaN(Number(valorSolicitadoMp)) || Number(valorSolicitadoMp) <= 0)) {
+            if (ehEstornoParcial &&
+                (Number.isNaN(Number(valorSolicitadoMp)) || Number(valorSolicitadoMp) <= 0)) {
                 return res.status(400).json({ message: 'Informe um valor de estorno parcial válido.' });
             }
             if (ehEstornoParcial && !jaEstavaPagoOuTardio) {
@@ -228,15 +601,8 @@ exports.cancelamentoTardioAdminController = {
                     });
                 }
             }
-            const jaTeveReservaLiberadaPorExpiracao = verificarEstoqueJaFoiLiberadoPorExpiracao(pedido.historicoStatus);
-            // No estorno parcial, o pedido permanece ativo e NÃO devolve o estoque integral automaticamente,
-            // a menos que devolverEstoque === true tenha sido solicitado explicitamente.
-            const deveDevolverEstoque = ehEstornoParcial
-                ? Boolean(devolverEstoque === true)
-                : devolverEstoque !== undefined
-                    ? Boolean(devolverEstoque)
-                    : pedido.status === 'PENDENTE' ||
-                        (jaEstavaPagoOuTardio && !jaTeveReservaLiberadaPorExpiracao);
+            // Reposição manual: só devolve ao estoque se devolverEstoque === true for enviado explicitamente
+            const deveDevolverEstoque = Boolean(devolverEstoque === true);
             const novoStatusPedido = ehEstornoParcial ? 'ESTORNO_PARCIAL' : 'CANCELADO';
             const refundIdFinal = refundData?.id ? String(refundData.id) : pedido.mpRefundId || null;
             const valorEstornadoFinal = refundData?.amount !== undefined

@@ -52,8 +52,9 @@ function validarCpf(cpf: string): boolean {
 export function validarPreRequisitosFiscais(pedido: any): string | null {
   if (!pedido) return 'Pedido não encontrado para emissão de NF-e.';
 
-  if (pedido.status !== 'PAGO') {
-    return `Pedido com status "${pedido.status}" não está apto para emissão de NF-e (exige PAGO).`;
+  const statusAptos = ['PAGO', 'ESTORNO_PARCIAL', 'PAGO_APOS_EXPIRACAO'];
+  if (!statusAptos.includes(String(pedido.status || ''))) {
+    return `Pedido com status "${pedido.status}" não está apto para emissão de NF-e (exige PAGO ou ESTORNO_PARCIAL com itens restantes).`;
   }
 
   const documento = limparDocumento(pedido.clienteCpf || '');
@@ -302,7 +303,9 @@ export async function sincronizarNfeNoPedido(
   const xmlUrl = nfeData?.linkXml || nfeData?.xml || null;
 
   let nfeStatus = 'PROCESSANDO';
-  if (nfeData?.chaveAcesso) {
+  if (nfeData?.situacao === 6 || nfeData?.situacao === 'CANCELADA') {
+    nfeStatus = 'CANCELADA';
+  } else if (nfeData?.chaveAcesso) {
     nfeStatus = 'AUTORIZADA';
   } else if (nfeData?.situacao === 7 || nfeData?.situacao === 'REJEITADA') {
     nfeStatus = 'REJEITADA';
@@ -314,14 +317,37 @@ export async function sincronizarNfeNoPedido(
       blingNfeId: BigInt(blingNfeId),
       nfeNumero: nfeData?.numero ? String(nfeData.numero) : null,
       nfeSerie: nfeData?.serie ? String(nfeData.serie) : null,
-      chaveAcessoNfe: nfeData?.chaveAcesso || null,
-      nfeLinkDanfe: nfeData?.linkDanfe || null,
-      nfeLinkXml: xmlUrl,
+      chaveAcessoNfe: nfeStatus === 'CANCELADA' ? null : (nfeData?.chaveAcesso || null),
+      nfeLinkDanfe: nfeStatus === 'CANCELADA' ? null : (nfeData?.linkDanfe || null),
+      nfeLinkXml: nfeStatus === 'CANCELADA' ? null : xmlUrl,
       nfeStatus,
       nfeErroMensagem:
-        nfeStatus === 'AUTORIZADA'
+        nfeStatus === 'AUTORIZADA' || nfeStatus === 'CANCELADA'
           ? null
           : nfeData?.motivoRejeicao || nfeData?.mensagem || null,
+    },
+  });
+
+  emitirEventoSocketNotaFiscal(atualizado);
+  return atualizado;
+}
+
+/**
+ * Limpa referência de NF-e anterior (ex.: quando cancelada dentro de 24h na Bling)
+ * para permitir emitir uma nova NF-e com os itens restantes do pedido.
+ */
+export async function resetarNfeParaNovaEmissao(pedidoId: string) {
+  const atualizado = await prisma.pedido.update({
+    where: { id: pedidoId },
+    data: {
+      blingNfeId: null,
+      nfeNumero: null,
+      nfeSerie: null,
+      chaveAcessoNfe: null,
+      nfeLinkDanfe: null,
+      nfeLinkXml: null,
+      nfeStatus: null,
+      nfeErroMensagem: null,
     },
   });
 
@@ -359,9 +385,22 @@ export async function enfileirarNfeDoPedido(pedidoId: string) {
     return { jaEmitida: false, enfileirada: false, pedido };
   }
 
+  // Se a nota anterior foi cancelada na Bling, zera blingNfeId para gerar uma nova NF-e
+  const limparIdAntigo = pedido.nfeStatus === 'CANCELADA';
+
   const atualizado = await prisma.pedido.update({
     where: { id: pedidoId },
     data: {
+      ...(limparIdAntigo
+        ? {
+            blingNfeId: null,
+            nfeNumero: null,
+            nfeSerie: null,
+            chaveAcessoNfe: null,
+            nfeLinkDanfe: null,
+            nfeLinkXml: null,
+          }
+        : {}),
       nfeStatus: 'FILA',
       nfeErroMensagem: null,
     },
@@ -459,9 +498,8 @@ export async function emitirNfeDoPedido(pedidoId: string) {
     Accept: 'application/json',
   };
 
-  let blingNfeId = pedido.blingNfeId;
+  let blingNfeId = pedido.nfeStatus === 'CANCELADA' ? null : pedido.blingNfeId;
 
-  // Idempotência: só cria a NF-e no Bling se ainda não houver blingNfeId salvo
   if (!blingNfeId) {
     const end = (pedido.enderecoFiscal || pedido.endereco)!;
     const documento = limparDocumento(pedido.clienteCpf);

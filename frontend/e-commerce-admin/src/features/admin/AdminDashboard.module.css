@@ -2784,3 +2784,9 @@
   font-size: 0.78rem;
   font-weight: 700;
 }
+
+.statusEstornoParcial {
+  background-color: #fef3c7;
+  color: #b45309;
+  border: 1px solid #f59e0b;
+}

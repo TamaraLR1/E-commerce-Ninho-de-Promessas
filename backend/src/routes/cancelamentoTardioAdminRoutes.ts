@@ -4,6 +4,19 @@ import { ensureAdminAuthenticated } from '../middlewares/authAdminMiddleware';
 
 const router = Router();
 
+// Novas rotas de cancelamento antes do envio e devolução pós-envio (quantidade por item + reposição manual)
+router.post(
+  '/pedidos/:id/simular-pos-venda',
+  ensureAdminAuthenticated,
+  cancelamentoTardioAdminController.simularOperacao
+);
+
+router.post(
+  '/pedidos/:id/processar-pos-venda',
+  ensureAdminAuthenticated,
+  cancelamentoTardioAdminController.processarOperacao
+);
+
 // Rotas esperadas pelo AdminDashboard.tsx
 router.post(
   '/pedidos/:id/cancelar-com-estorno',
@@ -36,6 +49,18 @@ router.post(
 );
 
 // Rotas alternativas mantidas por compatibilidade
+router.post(
+  '/admin/pedidos/:id/simular-pos-venda',
+  ensureAdminAuthenticated,
+  cancelamentoTardioAdminController.simularOperacao
+);
+
+router.post(
+  '/admin/pedidos/:id/processar-pos-venda',
+  ensureAdminAuthenticated,
+  cancelamentoTardioAdminController.processarOperacao
+);
+
 router.post(
   '/admin/pedidos/:id/cancelar',
   ensureAdminAuthenticated,

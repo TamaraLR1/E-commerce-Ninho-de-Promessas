@@ -251,4 +251,23 @@ exports.notaFiscalController = {
                 .json({ message: 'Erro interno ao buscar XML da NF-e.' });
         }
     },
+    async resetarParaNovaEmissao(req, res) {
+        try {
+            const pedidoId = Array.isArray(req.params.pedidoId)
+                ? req.params.pedidoId[0]
+                : String(req.params.pedidoId);
+            const pedido = await (0, blingService_1.resetarNfeParaNovaEmissao)(pedidoId);
+            const fiscal = emitirEventoNotaFiscal(req, pedido);
+            return res.status(200).json({
+                message: 'Referência da NF-e anterior removida. Pedido pronto para emitir nova NF-e.',
+                fiscal,
+            });
+        }
+        catch (error) {
+            console.error('Erro ao resetar NF-e para nova emissão:', error);
+            return res.status(500).json({
+                message: error?.message || 'Erro interno ao preparar nova emissão de NF-e.',
+            });
+        }
+    },
 };

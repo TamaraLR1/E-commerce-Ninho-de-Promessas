@@ -6,6 +6,7 @@ import {
   enfileirarNfeDoPedido,
   enfileirarNfeEmLote,
   sincronizarNfeNoPedido,
+  resetarNfeParaNovaEmissao
 } from '../services/blingService';
 
 // 🔧 Função auxiliar para padronizar dados fiscais e serializar BigInt com segurança
@@ -298,6 +299,27 @@ export const notaFiscalController = {
       return res
         .status(500)
         .json({ message: 'Erro interno ao buscar XML da NF-e.' });
+    }
+  },
+
+  async resetarParaNovaEmissao(req: Request, res: Response) {
+    try {
+      const pedidoId = Array.isArray(req.params.pedidoId)
+        ? req.params.pedidoId[0]
+        : String(req.params.pedidoId);
+
+      const pedido = await resetarNfeParaNovaEmissao(pedidoId);
+      const fiscal = emitirEventoNotaFiscal(req, pedido);
+
+      return res.status(200).json({
+        message: 'Referência da NF-e anterior removida. Pedido pronto para emitir nova NF-e.',
+        fiscal,
+      });
+    } catch (error: any) {
+      console.error('Erro ao resetar NF-e para nova emissão:', error);
+      return res.status(500).json({
+        message: error?.message || 'Erro interno ao preparar nova emissão de NF-e.',
+      });
     }
   },
 };
