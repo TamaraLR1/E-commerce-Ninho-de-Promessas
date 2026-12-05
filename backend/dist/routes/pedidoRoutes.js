@@ -21,6 +21,10 @@ router.post('/pedidos/:id/atualizar-pagamento', auth_1.authMiddleware, pedidoCon
 router.get('/pedidos', authAdminMiddleware_1.ensureAdminAuthenticated, pedidoController_1.pedidoController.listarTodosPedidos);
 // Registrar compra no balcão / WhatsApp pelo painel admin
 router.post('/pedidos/balcao', authAdminMiddleware_1.ensureAdminAuthenticated, pedidoController_1.pedidoController.criarPedidoBalcao);
+// Registrar troca de peça / variação no pedido pelo painel admin
+router.post('/pedidos/:id/registrar-troca', authAdminMiddleware_1.ensureAdminAuthenticated, pedidoController_1.pedidoController.registrarTrocaPedido);
+// Gerar link de pagamento para diferença de troca pelo painel admin
+router.post('/pedidos/:id/gerar-link-diferenca', authAdminMiddleware_1.ensureAdminAuthenticated, pedidoController_1.pedidoController.gerarLinkDiferenca);
 // Atualização de Status (Admin)
 router.patch('/pedidos/:id/status', authAdminMiddleware_1.ensureAdminAuthenticated, pedidoController_1.pedidoController.atualizarStatus);
 // Atualização de Rastreio (Admin)

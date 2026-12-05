@@ -124,6 +124,7 @@ async function main() {
     { nome: 'Ajuste de Inventário (Sobra)', tipo: 'ENTRADA' },
     { nome: 'Brindes ou Amostras Recebidas', tipo: 'ENTRADA' },
     { nome: 'Produção Própria / Fabricação', tipo: 'ENTRADA' },
+    { nome: 'Troca', tipo: 'ENTRADA' },
 
     // --- SAÍDAS ---
     { nome: 'Vendas Realizadas', tipo: 'SAIDA' },

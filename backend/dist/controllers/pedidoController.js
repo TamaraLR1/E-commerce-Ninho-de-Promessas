@@ -61,14 +61,18 @@ function validarCpfMatematica(cpfRaw) {
         resto = 0;
     return resto === parseInt(cpf.substring(10, 11), 10);
 }
+function obterAdminIdRequest(req) {
+    const adminId = Number(req.admin?.id ||
+        req.admin?.adminId ||
+        req.user?.id ||
+        req.userId ||
+        req.user?.userId ||
+        0);
+    return Number.isFinite(adminId) && adminId > 0 ? adminId : null;
+}
 async function registrarLogAdminSeguro(req, acao, detalhes, _pedidoId) {
     try {
-        const adminId = Number(req.admin?.id ||
-            req.admin?.adminId ||
-            req.user?.id ||
-            req.userId ||
-            req.user?.userId ||
-            0);
+        const adminId = obterAdminIdRequest(req);
         if (!adminId)
             return;
         await prisma_1.prisma.logAtividade.create({
@@ -81,6 +85,59 @@ async function registrarLogAdminSeguro(req, acao, detalhes, _pedidoId) {
     catch (err) {
         console.warn('[LogAtividade Balcão] Não foi possível gravar log opcional:', err);
     }
+}
+async function resolverMotivoEstoqueId(tx, tipo, nomePreferencial) {
+    if (nomePreferencial && nomePreferencial.trim()) {
+        const limpo = nomePreferencial.trim();
+        const encontrado = await tx.motivoEstoque.findFirst({
+            where: {
+                tipo,
+                nome: { equals: limpo },
+            },
+        });
+        if (encontrado)
+            return encontrado.id;
+    }
+    const fallbackNome = tipo === 'ENTRADA' ? 'Troca' : 'Trocas e Garantias';
+    const fallbackExato = await tx.motivoEstoque.findFirst({
+        where: { tipo, nome: fallbackNome },
+    });
+    if (fallbackExato)
+        return fallbackExato.id;
+    const qualquerDoTipo = await tx.motivoEstoque.findFirst({
+        where: { tipo },
+        orderBy: { createdAt: 'asc' },
+    });
+    if (qualquerDoTipo)
+        return qualquerDoTipo.id;
+    const criado = await tx.motivoEstoque.create({
+        data: {
+            nome: fallbackNome,
+            tipo,
+            ativo: true,
+        },
+    });
+    return criado.id;
+}
+async function reembolsarMercadoPagoParcial(paymentId, amount) {
+    const accessToken = obterMpAccessToken();
+    const idempotencyKey = crypto_1.default.randomUUID();
+    const response = await fetch(`https://api.mercadopago.com/v1/payments/${paymentId}/refunds`, {
+        method: 'POST',
+        headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+            'X-Idempotency-Key': idempotencyKey,
+        },
+        body: JSON.stringify({
+            amount: Number(amount.toFixed(2)),
+        }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+        throw new Error(data?.message || data?.error || `Falha ao estornar R$ ${amount.toFixed(2)} no Mercado Pago.`);
+    }
+    return data?.id ? String(data.id) : null;
 }
 async function enfileirarNfeAssincrona(pedidoId, origem) {
     try {
@@ -135,6 +192,60 @@ function resolverIdentificacaoMercadoPago(isCnpj, documentoBruto) {
         type: 'CNPJ',
         number: `${base13.join('')}${dv2}`,
     };
+}
+async function criarPreferenciaPagamentoDiferenca(pedido, valorCobrar, descricaoCustom) {
+    try {
+        const docLimpo = (0, documento_1.limparDocumento)(pedido.clienteCpf || '');
+        const isCnpj = Boolean(pedido.tipoFaturamento === 'PJ') || (0, documento_1.validarCnpjAlfanumerico)(docLimpo);
+        const identificacaoMp = resolverIdentificacaoMercadoPago(isCnpj, docLimpo);
+        const prefBody = {
+            external_reference: String(pedido.id),
+            notification_url: `${BACKEND_URL}/api/webhooks/mercadopago`,
+            payer: {
+                name: pedido.clienteNome || 'Cliente',
+                email: pedido.clienteEmail || 'cliente@ninhodepromessas.com.br',
+                ...(identificacaoMp.number
+                    ? {
+                        identification: {
+                            type: identificacaoMp.type,
+                            number: identificacaoMp.number,
+                        },
+                    }
+                    : {}),
+            },
+            items: [
+                {
+                    id: `diferenca-troca-${String(pedido.id).slice(0, 8)}`,
+                    title: descricaoCustom ||
+                        `Diferenca de Troca Pedido #${pedido.numeroPedido || String(pedido.id).slice(0, 8)}`,
+                    quantity: 1,
+                    unit_price: Number(valorCobrar.toFixed(2)),
+                    currency_id: 'BRL',
+                },
+            ],
+        };
+        if (FRONTEND_URL.startsWith('https://')) {
+            prefBody.back_urls = {
+                success: `${FRONTEND_URL}/minha-conta/pedidos`,
+                pending: `${FRONTEND_URL}/minha-conta/pedidos`,
+                failure: `${FRONTEND_URL}/minha-conta/pedidos`,
+            };
+        }
+        const pref = await preferenceClient.create({ body: prefBody });
+        const paymentLink = pref?.init_point || pref?.sandbox_init_point || undefined;
+        if (!paymentLink) {
+            return { avisoLink: 'Mercado Pago não retornou init_point para a diferença.' };
+        }
+        return { paymentLink };
+    }
+    catch (prefErr) {
+        console.error('[Troca Link MP] Falha ao gerar link da diferença:', prefErr);
+        return {
+            avisoLink: prefErr?.message ||
+                prefErr?.cause?.message ||
+                'Falha ao gerar link de pagamento no Mercado Pago.',
+        };
+    }
 }
 function obterMensagemStatusCartao(status, statusDetail) {
     if (status === 'approved') {
@@ -953,6 +1064,470 @@ exports.pedidoController = {
             }
             console.error('Erro ao registrar venda no balcão:', error);
             return res.status(500).json({ message: 'Erro interno ao registrar compra no balcão.' });
+        }
+    },
+    // 0.2 Bloco 4 — Registrar Troca de Peças / Variações no Pedido (Tarefa 6)
+    async registrarTrocaPedido(req, res) {
+        try {
+            const id = String(req.params.id);
+            const rawAdminId = obterAdminIdRequest(req);
+            const adminValido = rawAdminId
+                ? await prisma_1.prisma.admin.findUnique({ where: { id: Number(rawAdminId) }, select: { id: true } })
+                : null;
+            const adminId = adminValido ? adminValido.id : null;
+            const { itensDevolvidos, itensNovos, itemPedidoId, quantidadeDevolvida, reporEstoque, motivoEstoque, avaliacaoObservacao, novoProdutoId, novoVariacaoId, novoCorId, novoCorNome, novoTamanhoId, novoTamanho, quantidadeNova, precoUnitarioNovo, valorEstornarCliente, valorCobrarCliente, estornarNoMercadoPago, gerarLinkPagamento, acaoFiscalBling, motivoGeral, } = req.body;
+            const listaDevolvidosNormalizada = Array.isArray(itensDevolvidos) && itensDevolvidos.length > 0
+                ? itensDevolvidos
+                : itemPedidoId
+                    ? [
+                        {
+                            itemPedidoId,
+                            quantidadeDevolvida,
+                            reporEstoque,
+                            motivoEstoque,
+                            avaliacaoObservacao,
+                        },
+                    ]
+                    : [];
+            const listaNovosNormalizada = Array.isArray(itensNovos) && itensNovos.length > 0
+                ? itensNovos
+                : novoProdutoId
+                    ? [
+                        {
+                            novoProdutoId,
+                            novoVariacaoId,
+                            novoCorId,
+                            novoCorNome,
+                            novoTamanhoId,
+                            novoTamanho,
+                            quantidadeNova,
+                            precoUnitarioNovo,
+                        },
+                    ]
+                    : [];
+            if (listaDevolvidosNormalizada.length === 0) {
+                return res.status(400).json({ message: 'Selecione pelo menos uma peça devolvida.' });
+            }
+            if (listaNovosNormalizada.length === 0) {
+                return res.status(400).json({ message: 'Selecione pelo menos uma nova peça para a troca.' });
+            }
+            const motivoLimpo = String(motivoGeral || '').trim().slice(0, 120);
+            if (!motivoLimpo) {
+                return res.status(400).json({ message: 'Informe o motivo da troca.' });
+            }
+            const pedidoAtual = await prisma_1.prisma.pedido.findUnique({
+                where: { id },
+                include: {
+                    itens: {
+                        include: {
+                            cor: true,
+                            tamanho: true,
+                            produto: true,
+                        },
+                    },
+                    endereco: true,
+                    enderecoFiscal: true,
+                    historicoStatus: { orderBy: { data: 'asc' } },
+                },
+            });
+            if (!pedidoAtual) {
+                return res.status(404).json({ message: 'Pedido não encontrado.' });
+            }
+            if (['PENDENTE', 'CANCELADO', 'RECUSADO'].includes(String(pedidoAtual.status))) {
+                return res.status(400).json({
+                    message: `Não é possível registrar troca para um pedido com status ${pedidoAtual.status}.`,
+                });
+            }
+            const devolucoesResolvidas = [];
+            for (const dev of listaDevolvidosNormalizada) {
+                const itemOriginal = pedidoAtual.itens.find((i) => i.id === String(dev.itemPedidoId));
+                if (!itemOriginal) {
+                    return res.status(404).json({ message: 'Item original do pedido não encontrado.' });
+                }
+                const qtdDev = Math.floor(Number(dev.quantidadeDevolvida || 0));
+                if (!Number.isFinite(qtdDev) || qtdDev <= 0 || qtdDev > Number(itemOriginal.quantidade)) {
+                    return res.status(400).json({
+                        message: `Quantidade devolvida inválida para "${itemOriginal.nomeProduto}".`,
+                    });
+                }
+                const totalDevolvido = Number((Number(itemOriginal.precoUnitario) * qtdDev).toFixed(2));
+                devolucoesResolvidas.push({
+                    itemOriginal,
+                    qtdDev,
+                    reporEstoque: Boolean(dev.reporEstoque),
+                    motivoEstoque: String(dev.motivoEstoque || 'Troca'),
+                    avaliacaoObservacao: String(dev.avaliacaoObservacao || '').trim(),
+                    totalDevolvido,
+                });
+            }
+            const novasResolvidas = [];
+            for (const nov of listaNovosNormalizada) {
+                const produtoNovo = await prisma_1.prisma.produto.findUnique({
+                    where: { id: String(nov.novoProdutoId) },
+                });
+                if (!produtoNovo || produtoNovo.ativo === false) {
+                    return res.status(404).json({ message: 'Produto substituto não encontrado ou inativo.' });
+                }
+                const qtdNova = Math.floor(Number(nov.quantidadeNova || 0));
+                if (!Number.isFinite(qtdNova) || qtdNova <= 0) {
+                    return res.status(400).json({
+                        message: `Quantidade inválida para o produto substituto "${produtoNovo.nome}".`,
+                    });
+                }
+                const precoNovoUnit = nov.precoUnitarioNovo !== undefined &&
+                    nov.precoUnitarioNovo !== null &&
+                    Number.isFinite(Number(nov.precoUnitarioNovo))
+                    ? Math.max(0, Number(Number(nov.precoUnitarioNovo).toFixed(2)))
+                    : produtoNovo.temOferta && Number(produtoNovo.precoPromocional) > 0
+                        ? Number(produtoNovo.precoPromocional)
+                        : Number(produtoNovo.preco);
+                const totalNovo = Number((precoNovoUnit * qtdNova).toFixed(2));
+                novasResolvidas.push({
+                    produtoNovo,
+                    qtdNova,
+                    precoNovoUnit,
+                    novoVariacaoId: nov.novoVariacaoId ? String(nov.novoVariacaoId) : undefined,
+                    novoCorId: nov.novoCorId ? String(nov.novoCorId) : null,
+                    novoCorNome: String(nov.novoCorNome || 'Padrão'),
+                    novoTamanhoId: nov.novoTamanhoId ? String(nov.novoTamanhoId) : null,
+                    novoTamanho: String(nov.novoTamanho || 'Único'),
+                    totalNovo,
+                });
+            }
+            const totalDevolvido = Number(devolucoesResolvidas.reduce((acc, d) => acc + d.totalDevolvido, 0).toFixed(2));
+            const totalNovo = Number(novasResolvidas.reduce((acc, n) => acc + n.totalNovo, 0).toFixed(2));
+            const diferencaCalculada = Number((totalNovo - totalDevolvido).toFixed(2));
+            const estornoSolicitado = valorEstornarCliente !== undefined && valorEstornarCliente !== null
+                ? Math.max(0, Number(Number(valorEstornarCliente).toFixed(2)))
+                : diferencaCalculada < 0
+                    ? Math.abs(diferencaCalculada)
+                    : 0;
+            const cobrancaSolicitada = valorCobrarCliente !== undefined && valorCobrarCliente !== null
+                ? Math.max(0, Number(Number(valorCobrarCliente).toFixed(2)))
+                : diferencaCalculada > 0
+                    ? diferencaCalculada
+                    : 0;
+            let mpRefundIdGerado = null;
+            if (estornarNoMercadoPago && pedidoAtual.mpPaymentId && estornoSolicitado > 0) {
+                try {
+                    mpRefundIdGerado = await reembolsarMercadoPagoParcial(String(pedidoAtual.mpPaymentId), estornoSolicitado);
+                }
+                catch (mpErr) {
+                    console.error('[Troca MP Refund] Erro ao estornar no Mercado Pago:', mpErr);
+                    return res.status(400).json({
+                        message: `Não foi possível concluir o estorno de R$ ${estornoSolicitado.toFixed(2)} no Mercado Pago: ${mpErr?.message || 'erro na API do Mercado Pago'}.`,
+                    });
+                }
+            }
+            const resumoLogs = [];
+            const pedidoAtualizado = await prisma_1.prisma.$transaction(async (tx) => {
+                for (const dev of devolucoesResolvidas) {
+                    const { itemOriginal, qtdDev, reporEstoque: reporItem, motivoEstoque: motivoItem, avaliacaoObservacao: obsItem, } = dev;
+                    const corOriginalNome = itemOriginal.cor?.nome || 'Padrão';
+                    const tamOriginalNome = itemOriginal.tamanho?.nome || 'Único';
+                    if (reporItem) {
+                        const estoqueDevolvido = await tx.produtoEstoque.findFirst({
+                            where: {
+                                produtoId: itemOriginal.produtoId,
+                                ...(itemOriginal.corId ? { corId: itemOriginal.corId } : {}),
+                                ...(itemOriginal.tamanhoId ? { tamanhoId: itemOriginal.tamanhoId } : {}),
+                            },
+                        });
+                        if (estoqueDevolvido) {
+                            await tx.produtoEstoque.update({
+                                where: { id: estoqueDevolvido.id },
+                                data: {
+                                    estoque: { increment: qtdDev },
+                                    ativo: true,
+                                },
+                            });
+                        }
+                        if (adminId) {
+                            const motivoEntradaId = await resolverMotivoEstoqueId(tx, 'ENTRADA', motivoItem);
+                            await tx.movimentacaoEstoque.create({
+                                data: {
+                                    produtoId: itemOriginal.produtoId,
+                                    corNome: corOriginalNome,
+                                    tamanho: tamOriginalNome,
+                                    tipo: 'ENTRADA',
+                                    quantidade: qtdDev,
+                                    motivoId: motivoEntradaId,
+                                    adminId,
+                                },
+                            });
+                        }
+                    }
+                    const qtdRestanteItemOriginal = Number(itemOriginal.quantidade) - qtdDev;
+                    if (qtdRestanteItemOriginal <= 0) {
+                        await tx.itemPedido.delete({
+                            where: { id: itemOriginal.id },
+                        });
+                    }
+                    else {
+                        await tx.itemPedido.update({
+                            where: { id: itemOriginal.id },
+                            data: { quantidade: qtdRestanteItemOriginal },
+                        });
+                    }
+                    resumoLogs.push(`devolvido ${qtdDev}x ${itemOriginal.nomeProduto} (${corOriginalNome}/${tamOriginalNome}, reposto: ${reporItem ? `sim · ${motivoItem}` : 'não'}${obsItem ? ` · ${obsItem}` : ''})`);
+                }
+                for (const nov of novasResolvidas) {
+                    const { produtoNovo, qtdNova, precoNovoUnit, novoVariacaoId: varId, novoCorId: cId, novoCorNome: cNome, novoTamanhoId: tId, novoTamanho: tNome, } = nov;
+                    let variacaoNova = null;
+                    if (varId) {
+                        variacaoNova = await tx.produtoEstoque.findFirst({
+                            where: { id: varId, produtoId: produtoNovo.id },
+                            include: { cor: true, tamanho: true },
+                        });
+                    }
+                    if (!variacaoNova) {
+                        variacaoNova = await tx.produtoEstoque.findFirst({
+                            where: {
+                                produtoId: produtoNovo.id,
+                                ...(cId ? { corId: cId } : {}),
+                                ...(tId ? { tamanhoId: tId } : {}),
+                                ativo: true,
+                            },
+                            include: { cor: true, tamanho: true },
+                        });
+                    }
+                    if (!variacaoNova || variacaoNova.ativo === false) {
+                        throw new Error(`Variação substituta não encontrada ou inativa para "${produtoNovo.nome}".`);
+                    }
+                    const baixouNova = await tx.produtoEstoque.updateMany({
+                        where: {
+                            id: variacaoNova.id,
+                            estoque: { gte: qtdNova },
+                        },
+                        data: {
+                            estoque: { decrement: qtdNova },
+                        },
+                    });
+                    if (baixouNova.count === 0) {
+                        throw new Error(`Estoque insuficiente para "${produtoNovo.nome}" (${variacaoNova.cor?.nome || cNome}/${variacaoNova.tamanho?.nome || tNome}).`);
+                    }
+                    const corNovaFinalNome = String(variacaoNova.cor?.nome || cNome);
+                    const tamNovaFinalNome = String(variacaoNova.tamanho?.nome || tNome);
+                    if (adminId) {
+                        const motivoSaidaId = await resolverMotivoEstoqueId(tx, 'SAIDA', 'Trocas e Garantias');
+                        await tx.movimentacaoEstoque.create({
+                            data: {
+                                produtoId: produtoNovo.id,
+                                corNome: corNovaFinalNome,
+                                tamanho: tamNovaFinalNome,
+                                tipo: 'SAIDA',
+                                quantidade: qtdNova,
+                                motivoId: motivoSaidaId,
+                                adminId,
+                            },
+                        });
+                    }
+                    const corNovaIdFinal = variacaoNova.corId ?? null;
+                    const tamNovaIdFinal = variacaoNova.tamanhoId ?? null;
+                    const itemSubstitutoExistente = await tx.itemPedido.findFirst({
+                        where: {
+                            pedidoId: pedidoAtual.id,
+                            produtoId: produtoNovo.id,
+                            corId: corNovaIdFinal,
+                            tamanhoId: tamNovaIdFinal,
+                        },
+                    });
+                    if (itemSubstitutoExistente) {
+                        await tx.itemPedido.update({
+                            where: { id: itemSubstitutoExistente.id },
+                            data: {
+                                quantidade: Number(itemSubstitutoExistente.quantidade) + qtdNova,
+                                precoUnitario: precoNovoUnit,
+                            },
+                        });
+                    }
+                    else {
+                        await tx.itemPedido.create({
+                            data: {
+                                pedidoId: pedidoAtual.id,
+                                produtoId: produtoNovo.id,
+                                corId: corNovaIdFinal,
+                                tamanhoId: tamNovaIdFinal,
+                                nomeProduto: produtoNovo.nome,
+                                precoUnitario: precoNovoUnit,
+                                quantidade: qtdNova,
+                            },
+                        });
+                    }
+                    resumoLogs.push(`enviado ${qtdNova}x ${produtoNovo.nome} (${corNovaFinalNome}/${tamNovaFinalNome})`);
+                }
+                const itensAtualizadosDb = await tx.itemPedido.findMany({
+                    where: { pedidoId: pedidoAtual.id },
+                });
+                const novoSubtotal = Number(itensAtualizadosDb
+                    .reduce((acc, it) => acc + Number(it.precoUnitario) * Number(it.quantidade), 0)
+                    .toFixed(2));
+                const freteAtual = Number(pedidoAtual.valorFrete || 0);
+                const novoValorTotal = Math.max(0, Number((novoSubtotal + freteAtual).toFixed(2)));
+                const obsCurta = `Troca (${resumoLogs.length} mov.) · ${motivoLimpo}`
+                    .replace(/[^\x20-\x7EÀ-ÿ]/g, '')
+                    .slice(0, 120);
+                return tx.pedido.update({
+                    where: { id: pedidoAtual.id },
+                    data: {
+                        subtotal: novoSubtotal,
+                        valorTotal: novoValorTotal,
+                        ...(mpRefundIdGerado ? { mpRefundId: mpRefundIdGerado } : {}),
+                        historicoStatus: {
+                            create: {
+                                status: pedidoAtual.status,
+                                observacao: obsCurta,
+                            },
+                        },
+                    },
+                    include: {
+                        itens: {
+                            include: {
+                                produto: { include: { imagens: true } },
+                                cor: true,
+                                tamanho: true,
+                            },
+                        },
+                        endereco: true,
+                        enderecoFiscal: true,
+                        historicoStatus: { orderBy: { data: 'asc' } },
+                    },
+                });
+            });
+            let paymentLinkDiferenca;
+            let avisoLinkDiferenca;
+            if (Boolean(gerarLinkPagamento) && cobrancaSolicitada > 0) {
+                const resultadoLink = await criarPreferenciaPagamentoDiferenca(pedidoAtualizado, cobrancaSolicitada);
+                paymentLinkDiferenca = resultadoLink.paymentLink;
+                avisoLinkDiferenca = resultadoLink.avisoLink;
+            }
+            if (adminId) {
+                try {
+                    await prisma_1.prisma.logAtividade.create({
+                        data: {
+                            adminId,
+                            acao: `TROCA_PEDIDO: Pedido #${pedidoAtualizado.numeroPedido || pedidoAtualizado.id.slice(0, 8)}: ${resumoLogs.join(' | ')}. Motivo: ${motivoLimpo}${paymentLinkDiferenca ? ` · Link diferença: ${paymentLinkDiferenca}` : ''}`.slice(0, 500),
+                        },
+                    });
+                }
+                catch (logErr) {
+                    console.warn('[Troca LogAtividade] Aviso ao gravar log:', logErr);
+                }
+            }
+            const envioOuEntregue = ['ENVIADO', 'ENTREGUE'].includes(String(pedidoAtualizado.status));
+            const baseTempoNfe = pedidoAtualizado.nfeDataAutorizacao ||
+                pedidoAtualizado.dataEmissaoNfe ||
+                pedidoAtualizado.createdAt;
+            const dentro24h = !envioOuEntregue &&
+                baseTempoNfe &&
+                Date.now() - new Date(baseTempoNfe).getTime() <= 24 * 60 * 60 * 1000;
+            const orientacaoFiscal = !pedidoAtualizado.blingNfeId && !pedidoAtualizado.nfeNumero
+                ? 'Pedido sem NF-e vinculada ainda; ao emitir, sairá com os itens atualizados.'
+                : dentro24h
+                    ? 'Dentro das 24h e sem circulação/envio: cancele a NF-e original na Bling e emita nova NF-e com os itens atualizados.'
+                    : 'Após 24h ou já enviado/entregue: emita NF-e de Devolução (entrada referenciando a chave original) para as peças devolvidas e nova NF-e de saída para as peças substitutas.';
+            let dadosFiscaisSeguros = {};
+            try {
+                dadosFiscaisSeguros = (0, notaFiscalController_1.formatarPedidoFiscal)(pedidoAtualizado) || {};
+            }
+            catch (fiscalErr) {
+                console.warn('[Troca Fiscal] Aviso ao formatar dados fiscais após troca:', fiscalErr);
+            }
+            const pedidoFormatado = {
+                id: pedidoAtualizado.id,
+                codigoPedido: pedidoAtualizado.numeroPedido
+                    ? String(pedidoAtualizado.numeroPedido)
+                    : pedidoAtualizado.id.slice(0, 8),
+                status: pedidoAtualizado.status,
+                total: Number(pedidoAtualizado.valorTotal),
+                freteValor: Number(pedidoAtualizado.valorFrete),
+                ...dadosFiscaisSeguros,
+                blingNfeId: pedidoAtualizado.blingNfeId !== null && pedidoAtualizado.blingNfeId !== undefined
+                    ? String(pedidoAtualizado.blingNfeId)
+                    : null,
+                historicoStatus: pedidoAtualizado.historicoStatus || [],
+                itens: pedidoAtualizado.itens.map((item) => ({
+                    id: item.id,
+                    produtoId: item.produtoId || item.produto?.id || null,
+                    tamanhoId: item.tamanhoId || item.tamanho?.id || null,
+                    corId: item.corId || item.cor?.id || null,
+                    nomeProduto: item.produto?.nome || item.nomeProduto || 'Produto',
+                    corNome: item.cor?.nome || item.corNome || '',
+                    tamanho: item.tamanho?.nome || item.tamanho || '',
+                    quantidade: item.quantidade,
+                    precoUnitario: Number(item.precoUnitario),
+                    imagemUrl: item.produto?.imagens?.[0]?.url || '',
+                })),
+            };
+            try {
+                const io = (0, socket_1.getIO)();
+                if (io) {
+                    if (pedidoAtualizado.userId) {
+                        io.to(`usuario_${pedidoAtualizado.userId}`).emit('pedidoAtualizado', pedidoFormatado);
+                    }
+                    io.emit('pedidoAtualizado', pedidoFormatado);
+                }
+            }
+            catch (socketErr) {
+                console.warn('[Troca Socket] Aviso ao emitir evento pedidoAtualizado:', socketErr);
+            }
+            return res.status(200).json({
+                message: `Troca registrada com sucesso! ${orientacaoFiscal}`,
+                orientacaoFiscal,
+                acaoFiscalBling: acaoFiscalBling || (dentro24h ? 'CANCELAR_E_REEMITIR_NFE' : 'NFE_DEVOLUCAO_PARCIAL'),
+                diferenca: diferencaCalculada,
+                valorEstornadoCliente: mpRefundIdGerado ? estornoSolicitado : 0,
+                valorCobrarCliente: cobrancaSolicitada,
+                paymentLink: paymentLinkDiferenca,
+                avisoLinkDiferenca,
+                pedido: pedidoFormatado,
+            });
+        }
+        catch (error) {
+            console.error('Erro ao registrar troca no pedido:', error);
+            if (error?.message?.includes('Estoque') ||
+                error?.message?.includes('Variação') ||
+                error?.message?.includes('troca') ||
+                error?.message?.includes('Quantidade') ||
+                error?.message?.includes('Mercado Pago')) {
+                return res.status(400).json({ message: error.message });
+            }
+            return res.status(500).json({
+                message: 'Erro interno ao registrar a troca do pedido.',
+                detalhe: error?.message || undefined,
+            });
+        }
+    },
+    // 0.3 Gerar Link de Pagamento avulso/sob demanda para diferença de troca
+    async gerarLinkDiferenca(req, res) {
+        try {
+            const id = String(req.params.id);
+            const valorCobrar = Number(req.body?.valorCobrarCliente || 0);
+            const descricaoCustom = String(req.body?.descricao || '').trim();
+            if (!Number.isFinite(valorCobrar) || valorCobrar <= 0) {
+                return res
+                    .status(400)
+                    .json({ message: 'Informe um valor de diferença maior que zero.' });
+            }
+            const pedido = await prisma_1.prisma.pedido.findUnique({ where: { id } });
+            if (!pedido) {
+                return res.status(404).json({ message: 'Pedido não encontrado.' });
+            }
+            const resultado = await criarPreferenciaPagamentoDiferenca(pedido, valorCobrar, descricaoCustom || undefined);
+            if (!resultado.paymentLink) {
+                return res.status(400).json({
+                    message: resultado.avisoLink || 'Mercado Pago não retornou link de pagamento.',
+                });
+            }
+            return res.status(200).json({
+                paymentLink: resultado.paymentLink,
+            });
+        }
+        catch (error) {
+            console.error('Erro ao gerar link de diferença:', error);
+            return res.status(400).json({
+                message: error?.message || 'Erro ao gerar link de pagamento no Mercado Pago.',
+            });
         }
     },
     // 1. Método para o Painel Admin (Lista TODOS os pedidos da loja)

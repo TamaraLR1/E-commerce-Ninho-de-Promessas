@@ -65,7 +65,7 @@
 
 .fluxoSelectorGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   gap: 10px;
 }
 
@@ -97,6 +97,28 @@
   border: 2px solid #8f7254;
   background-color: #fffdf9;
   box-shadow: 0 2px 6px rgba(143, 114, 84, 0.15);
+}
+
+.trocaContainer {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.trocaGridCols {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+}
+
+.trocaSubCard {
+  background-color: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 .atalhosToolbar {
@@ -323,16 +345,9 @@
   cursor: pointer;
 }
 
-.freteHint {
-  display: block;
-  font-size: 0.75rem;
-  color: #64748b;
-  margin-top: 2px;
-}
-
 .resumoValoresGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   gap: 10px;
 }
 
@@ -477,4 +492,10 @@
 .btnConfirmarOperacao:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+@media (max-width: 768px) {
+  .qtdControlBox {
+    align-items: flex-start;
+  }
 }

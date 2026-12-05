@@ -29,6 +29,20 @@ router.get('/pedidos', ensureAdminAuthenticated, pedidoController.listarTodosPed
 // Registrar compra no balcão / WhatsApp pelo painel admin
 router.post('/pedidos/balcao', ensureAdminAuthenticated, pedidoController.criarPedidoBalcao);
 
+// Registrar troca de peça / variação no pedido pelo painel admin
+router.post(
+  '/pedidos/:id/registrar-troca',
+  ensureAdminAuthenticated,
+  pedidoController.registrarTrocaPedido
+);
+
+// Gerar link de pagamento para diferença de troca pelo painel admin
+router.post(
+  '/pedidos/:id/gerar-link-diferenca',
+  ensureAdminAuthenticated,
+  pedidoController.gerarLinkDiferenca
+);
+
 // Atualização de Status (Admin)
 router.patch('/pedidos/:id/status', ensureAdminAuthenticated, pedidoController.atualizarStatus);
 
