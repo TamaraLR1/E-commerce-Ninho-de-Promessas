@@ -9,4 +9,6 @@ router.post('/pedidos/:pedidoId/emitir', notaFiscalController_1.notaFiscalContro
 router.get('/pedidos/:pedidoId/status', notaFiscalController_1.notaFiscalController.consultarPorPedido);
 router.get('/pedidos/:pedidoId/danfe', notaFiscalController_1.notaFiscalController.baixarDanfe);
 router.get('/pedidos/:pedidoId/xml', notaFiscalController_1.notaFiscalController.baixarXml);
+router.post('/pedidos/:pedidoId/marcar-cancelada', notaFiscalController_1.notaFiscalController.marcarCanceladaManual);
+router.post('/pedidos/:pedidoId/resetar-nfe', notaFiscalController_1.notaFiscalController.resetarParaNovaEmissao);
 exports.default = router;

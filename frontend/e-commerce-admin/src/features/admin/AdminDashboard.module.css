@@ -2790,3 +2790,52 @@
   color: #b45309;
   border: 1px solid #f59e0b;
 }
+
+.orderTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+  text-align: left;
+  min-width: 920px;
+}
+
+.orderTable th {
+  background-color: #f8fafc;
+  color: #475569;
+  font-weight: 600;
+  padding: 10px 10px;
+  border-bottom: 2px solid #cbd5e1;
+  white-space: nowrap;
+}
+
+.orderTable td {
+  padding: 10px 10px;
+  border-bottom: 1px solid #e2e8f0;
+  color: #1e293b;
+  vertical-align: middle;
+}
+
+.orderTable td:nth-child(4) {
+  max-width: 220px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.orderTable th:last-child,
+.orderTable td:last-child {
+  width: 128px;
+  min-width: 128px;
+  white-space: nowrap;
+  text-align: right;
+}
+
+.orderTable td:last-child .btnEditTable {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px 10px;
+  font-size: 0.78rem;
+  white-space: nowrap;
+  flex: none;
+}

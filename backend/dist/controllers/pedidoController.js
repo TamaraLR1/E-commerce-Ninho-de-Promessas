@@ -61,20 +61,22 @@ function validarCpfMatematica(cpfRaw) {
         resto = 0;
     return resto === parseInt(cpf.substring(10, 11), 10);
 }
-async function registrarLogAdminSeguro(req, acao, detalhes, pedidoId) {
+async function registrarLogAdminSeguro(req, acao, detalhes, _pedidoId) {
     try {
-        const adminId = Number(req.user?.id || req.userId || req.user?.userId || 0);
-        const logModel = prisma_1.prisma.logAtividade;
-        if (logModel && typeof logModel.create === 'function') {
-            await logModel.create({
-                data: {
-                    acao,
-                    descricao: detalhes,
-                    ...(adminId ? { userId: adminId } : {}),
-                    ...(pedidoId ? { pedidoId } : {}),
-                },
-            });
-        }
+        const adminId = Number(req.admin?.id ||
+            req.admin?.adminId ||
+            req.user?.id ||
+            req.userId ||
+            req.user?.userId ||
+            0);
+        if (!adminId)
+            return;
+        await prisma_1.prisma.logAtividade.create({
+            data: {
+                acao: `${acao}: ${detalhes}`,
+                adminId,
+            },
+        });
     }
     catch (err) {
         console.warn('[LogAtividade Balcão] Não foi possível gravar log opcional:', err);

@@ -6,6 +6,14 @@ export type MotivoEstoquePosVenda =
   | 'Devolução de Clientes'
   | 'Estorno ou Cancelamento de Pedido';
 
+export type AcaoFiscalBlingTipo =
+  | 'CANCELAR_NFE_TOTAL'
+  | 'CANCELAR_E_REEMITIR_NFE'
+  | 'EMITIR_NOVA_NFE'
+  | 'NFE_DEVOLUCAO_PARCIAL'
+  | 'NFE_DEVOLUCAO_TOTAL'
+  | 'NENHUMA';
+
 export interface ItemPedidoPosVenda {
   id: string;
   produtoId?: string;
@@ -13,9 +21,9 @@ export interface ItemPedidoPosVenda {
   tamanhoId?: string;
   nomeProduto?: string;
   produtoNome?: string;
-  corNome?: string;
-  tamanho?: string;
-  tamanhoNome?: string;
+  corNome?: string | { nome?: string; slug?: string; id?: string | number } | null;
+  tamanho?: string | { nome?: string; slug?: string; id?: string | number } | null;
+  tamanhoNome?: string | { nome?: string; slug?: string; id?: string | number } | null;
   quantidade: number;
   precoUnitario: number;
   imagemUrl?: string;
@@ -31,10 +39,13 @@ export interface PedidoPosVenda {
   valorFrete?: number;
   mpPaymentId?: string | null;
   valorEstornado?: number | null;
+  blingNfeId?: string | number | null;
   nfeStatus?: string | null;
   nfeNumero?: string | null;
   chaveAcessoNfe?: string | null;
   temNfeAutorizada?: boolean;
+  nfeDataAutorizacao?: string | null;
+  dataEmissaoNfe?: string | null;
   dataCriacao?: string;
   createdAt?: string;
   itens: ItemPedidoPosVenda[];
@@ -74,6 +85,49 @@ interface PosVendaPedidoBoxProps {
   adminFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   onEmitirNovaNfe: (pedidoId: string) => Promise<void>;
   onSucessoOperacao: () => Promise<void>;
+  onMarcarNfeCancelada?: (pedidoId: string) => Promise<void>;
+}
+
+function extrairTextoSeguro(val: unknown, fallback = ''): string {
+  if (val === null || val === undefined) return fallback;
+  if (typeof val === 'string' || typeof val === 'number') return String(val);
+  if (typeof val === 'object') {
+    const obj = val as Record<string, any>;
+    if (typeof obj.nome === 'string') return obj.nome;
+    if (typeof obj.slug === 'string') return obj.slug;
+    if (typeof obj.id === 'string' || typeof obj.id === 'number') return String(obj.id);
+  }
+  return fallback;
+}
+
+function toNum(val: unknown, fallback = 0): number {
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? val : fallback;
+  }
+  if (typeof val === 'string') {
+    const normalizado = val.trim().replace(',', '.');
+    const parsed = Number(normalizado);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  }
+  const parsed = Number(val);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function fmtMoney(val: unknown, fallback = 0): string {
+  return toNum(val, fallback).toFixed(2);
+}
+
+function prepararMotivoParaEnvio(motivo: string, acaoFiscal: AcaoFiscalBlingTipo): string {
+  const limpo = motivo.trim();
+  const exige15Caracteres =
+    acaoFiscal === 'CANCELAR_NFE_TOTAL' || acaoFiscal === 'CANCELAR_E_REEMITIR_NFE';
+
+  if (!exige15Caracteres || limpo.length >= 15) {
+    return limpo;
+  }
+
+  const complemento = 'Cancelamento de venda solicitado pelo administrador';
+  return limpo ? `${limpo} - ${complemento}` : complemento;
 }
 
 export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
@@ -82,13 +136,11 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
   adminFetch,
   onEmitirNovaNfe,
   onSucessoOperacao,
+  onMarcarNfeCancelada,
 }) => {
-  const pedidoJaEnviadoOuEntregue = ['ENVIADO', 'ENTREGUE'].includes(pedido.status);
-
   const [painelAberto, setPainelAberto] = useState<boolean>(false);
-  const [fluxo, setFluxo] = useState<TipoOperacaoPosVenda>(
-    pedidoJaEnviadoOuEntregue ? 'DEVOLUCAO_POS_ENVIO' : 'CANCELAMENTO_ANTES_ENVIO'
-  );
+  const [mostrarGuiaCenarios, setMostrarGuiaCenarios] = useState<boolean>(false);
+  const [fluxo, setFluxo] = useState<TipoOperacaoPosVenda>('CANCELAMENTO_ANTES_ENVIO');
 
   const [itensState, setItensState] = useState<{ [itemId: string]: ItemEstadoLocal }>({});
   const [incluirFreteNoEstorno, setIncluirFreteNoEstorno] = useState<boolean>(false);
@@ -99,23 +151,109 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
   const [estornarNoMercadoPago, setEstornarNoMercadoPago] = useState<boolean>(true);
 
   const [motivoGeral, setMotivoGeral] = useState<string>('');
-  const [acaoFiscalBling, setAcaoFiscalBling] = useState<
-    | 'CANCELAR_NFE_24H'
-    | 'EMITIR_NOVA_NFE'
-    | 'NFE_DEVOLUCAO_PARCIAL'
-    | 'NFE_DEVOLUCAO_TOTAL'
-    | 'NENHUMA'
-  >('NENHUMA');
+  const [acaoFiscalBling, setAcaoFiscalBling] = useState<AcaoFiscalBlingTipo>('NENHUMA');
 
   const [simulacaoServidor, setSimulacaoServidor] = useState<SimulacaoBackendResponse | null>(null);
   const [processando, setProcessando] = useState<boolean>(false);
-  const [nfeCanceladaManualmente, setNfeCanceladaManualmente] = useState<boolean>(false);
+  const [marcandoCancelada, setMarcandoCancelada] = useState<boolean>(false);
+  const [emitindoNovaNfe, setEmitindoNovaNfe] = useState<boolean>(false);
 
-  // Inicializa o estado por item sempre que o pedido mudar
   useEffect(() => {
-    const fluxoInicial: TipoOperacaoPosVenda = ['ENVIADO', 'ENTREGUE'].includes(pedido.status)
-      ? 'DEVOLUCAO_POS_ENVIO'
-      : 'CANCELAMENTO_ANTES_ENVIO';
+    setSimulacaoServidor(null);
+    setEstornoEditadoManualmente(false);
+  }, [pedido.id, pedido.status, pedido.valorEstornado]);
+
+  const temNfeAutorizada = Boolean(
+    pedido.temNfeAutorizada || (pedido.nfeStatus === 'AUTORIZADA' && pedido.chaveAcessoNfe)
+  );
+
+  const temNfeVinculada = Boolean(
+    temNfeAutorizada ||
+      Boolean(pedido.nfeNumero) ||
+      Boolean(pedido.blingNfeId) ||
+      Boolean(pedido.chaveAcessoNfe)
+  );
+
+  const statusAptoParaCancelamentoFiscal = [
+    'PAGO',
+    'ESTORNO_PARCIAL',
+    'EM_SEPARACAO',
+    'PAGO_APOS_EXPIRACAO',
+  ].includes(String(pedido.status || ''));
+
+  const infoPrazoNfe = useMemo(() => {
+    const referenciaData =
+      pedido.nfeDataAutorizacao ||
+      pedido.dataEmissaoNfe ||
+      pedido.dataCriacao ||
+      pedido.createdAt;
+
+    const enviadoOuEntregue = ['ENVIADO', 'ENTREGUE'].includes(String(pedido.status || ''));
+    const estaPendenteSemNota = String(pedido.status || '') === 'PENDENTE' && !temNfeVinculada;
+
+    if (estaPendenteSemNota) {
+      return {
+        enviadoOuEntregue: false,
+        dentroDas24h: true,
+        podeCancelarNfe: false,
+        estaPendenteSemNota: true,
+        textoRestante: 'Pedido pendente · Sem NF-e',
+      };
+    }
+
+    if (!referenciaData) {
+      const podeCancelar = statusAptoParaCancelamentoFiscal && !enviadoOuEntregue;
+      return {
+        enviadoOuEntregue,
+        dentroDas24h: !enviadoOuEntregue,
+        podeCancelarNfe: podeCancelar,
+        estaPendenteSemNota: false,
+        textoRestante: enviadoOuEntregue
+          ? 'Mercadoria enviada/entregue · Estorno/Devolução'
+          : 'Dentro das 24h · Conferir NF-e na Bling',
+      };
+    }
+
+    const inicioMs = new Date(referenciaData).getTime();
+    if (Number.isNaN(inicioMs)) {
+      const podeCancelar = statusAptoParaCancelamentoFiscal && !enviadoOuEntregue;
+      return {
+        enviadoOuEntregue,
+        dentroDas24h: !enviadoOuEntregue,
+        podeCancelarNfe: podeCancelar,
+        estaPendenteSemNota: false,
+        textoRestante: 'Conferir prazo de 24h na Bling',
+      };
+    }
+
+    const limiteMs = inicioMs + 24 * 60 * 60 * 1000;
+    const restanteMs = limiteMs - Date.now();
+    const dentroDas24h = restanteMs > 0;
+
+    let textoRestante = 'Prazo de 24h encerrado · Estorno/Devolução';
+    if (dentroDas24h) {
+      const totalMin = Math.floor(restanteMs / (1000 * 60));
+      const horas = Math.floor(totalMin / 60);
+      const minutos = totalMin % 60;
+      textoRestante = `Restam ${horas}h ${minutos}min (dentro das 24h)`;
+    }
+
+    const podeCancelarNfe =
+      statusAptoParaCancelamentoFiscal && !enviadoOuEntregue && dentroDas24h;
+
+    return {
+      enviadoOuEntregue,
+      dentroDas24h,
+      podeCancelarNfe,
+      estaPendenteSemNota: false,
+      textoRestante,
+    };
+  }, [pedido, statusAptoParaCancelamentoFiscal, temNfeVinculada]);
+
+  useEffect(() => {
+    const fluxoInicial: TipoOperacaoPosVenda = infoPrazoNfe.podeCancelarNfe
+      ? 'CANCELAMENTO_ANTES_ENVIO'
+      : 'DEVOLUCAO_POS_ENVIO';
 
     setFluxo(fluxoInicial);
     setFreteAlteradoManualmente(false);
@@ -123,13 +261,12 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
     setIncluirFreteNoEstorno(false);
     setMotivoGeral('');
     setAcaoFiscalBling('NENHUMA');
-    setNfeCanceladaManualmente(false);
 
     const mapaInicial: { [itemId: string]: ItemEstadoLocal } = {};
     (pedido.itens || []).forEach((it) => {
       mapaInicial[it.id] = {
         quantidadeOperacao: 0,
-        reporEstoque: false, // Sempre false por padrão (triagem manual obrigatória)
+        reporEstoque: false,
         motivoEstoque:
           fluxoInicial === 'CANCELAMENTO_ANTES_ENVIO'
             ? 'Estorno ou Cancelamento de Pedido'
@@ -138,24 +275,11 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
       };
     });
     setItensState(mapaInicial);
-  }, [pedido.id, pedido.status, pedido.itens]);
+  }, [pedido.id, pedido.status, pedido.itens, infoPrazoNfe.podeCancelarNfe]);
 
-  // Verifica se a NF-e autorizada ainda está dentro das 24h aproximadas do pedido
-  const temNfeAutorizada = Boolean(
-    pedido.temNfeAutorizada || (pedido.nfeStatus === 'AUTORIZADA' && pedido.chaveAcessoNfe)
-  );
-
-  const dentroDas24Horas = useMemo(() => {
-    const dataRef = pedido.dataCriacao || pedido.createdAt;
-    if (!dataRef) return true;
-    const diffMs = Date.now() - new Date(dataRef).getTime();
-    return diffMs <= 24 * 60 * 60 * 1000;
-  }, [pedido.dataCriacao, pedido.createdAt]);
-
-  // Cálculo local imediato + sincronia com simulação do backend
   const resumoCalculado = useMemo(() => {
-    const fretePedido = Number((pedido.freteValor ?? pedido.valorFrete ?? 0).toFixed(2));
-    const valorOriginalPedido = Number((pedido.total ?? pedido.valorTotal ?? 0).toFixed(2));
+    const fretePedido = Number(toNum(pedido.freteValor ?? pedido.valorFrete ?? 0, 0).toFixed(2));
+    const valorOriginalPedido = Number(toNum(pedido.total ?? pedido.valorTotal ?? 0, 0).toFixed(2));
 
     let subtotalOperacao = 0;
     let subtotalRestante = 0;
@@ -163,9 +287,9 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
     let totalUnidadesOperacao = 0;
 
     (pedido.itens || []).forEach((item) => {
-      const qtdOrig = Number(item.quantidade || 0);
-      const preco = Number(item.precoUnitario || 0);
-      const qtdOp = Math.min(qtdOrig, Math.max(0, itensState[item.id]?.quantidadeOperacao ?? 0));
+      const qtdOrig = toNum(item.quantidade, 0);
+      const preco = toNum(item.precoUnitario, 0);
+      const qtdOp = Math.min(qtdOrig, Math.max(0, toNum(itensState[item.id]?.quantidadeOperacao, 0)));
       const qtdRest = Math.max(0, qtdOrig - qtdOp);
 
       totalUnidadesOriginais += qtdOrig;
@@ -180,19 +304,29 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
     const operacaoTotalItens =
       totalUnidadesOriginais > 0 && totalUnidadesOperacao === totalUnidadesOriginais;
 
-    const jaEstornado = simulacaoServidor
-      ? simulacaoServidor.jaEstornado
-      : Number(pedido.valorEstornado || 0);
-    const saldoMaximoEstornavel = Math.max(
+    const valorFreteNoEstorno = incluirFreteNoEstorno ? fretePedido : 0;
+    const calculadoOperacao = Number((subtotalOperacao + valorFreteNoEstorno).toFixed(2));
+
+    const jaEstornadoRaw = simulacaoServidor
+      ? toNum(simulacaoServidor.jaEstornado, 0)
+      : toNum(pedido.valorEstornado, 0);
+
+    const saldoRestantePedido = Math.max(
       0,
-      Number((valorOriginalPedido - jaEstornado).toFixed(2))
+      Number((valorOriginalPedido - jaEstornadoRaw).toFixed(2))
     );
 
-    const valorFreteNoEstorno = incluirFreteNoEstorno ? fretePedido : 0;
-    const valorSugeridoEstorno = Math.min(
-      saldoMaximoEstornavel,
-      Number((subtotalOperacao + valorFreteNoEstorno).toFixed(2))
+    // Garante que o teto nunca bloqueie o estorno das peças selecionadas na operação atual
+    const saldoMaximoEstornavel = Math.max(
+      0,
+      Number(Math.max(saldoRestantePedido, calculadoOperacao, valorOriginalPedido).toFixed(2))
     );
+
+    const valorSugeridoEstorno =
+      subtotalOperacao > 0 || (incluirFreteNoEstorno && fretePedido > 0)
+        ? calculadoOperacao
+        : 0;
+
     const novoValorPedido = Math.max(
       0,
       Number((subtotalRestante + (incluirFreteNoEstorno ? 0 : fretePedido)).toFixed(2))
@@ -206,7 +340,7 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
       totalUnidadesOriginais,
       totalUnidadesOperacao,
       operacaoTotalItens,
-      jaEstornado,
+      jaEstornado: jaEstornadoRaw,
       saldoMaximoEstornavel,
       valorFreteNoEstorno,
       valorSugeridoEstorno,
@@ -214,27 +348,55 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
     };
   }, [pedido, itensState, incluirFreteNoEstorno, simulacaoServidor]);
 
-  // Ajusta automaticamente frete sugerido (inclui frete se devolver/cancelar 100%, mantém frete se parcial)
   useEffect(() => {
     if (!freteAlteradoManualmente) {
       setIncluirFreteNoEstorno(resumoCalculado.operacaoTotalItens);
     }
   }, [resumoCalculado.operacaoTotalItens, freteAlteradoManualmente]);
 
-  // Atualiza input de estorno sugerido quando o usuário ainda não digitou manualmente
   useEffect(() => {
     if (!estornoEditadoManualmente) {
-      setValorEstornoManual(resumoCalculado.valorSugeridoEstorno.toFixed(2));
+      setValorEstornoManual(fmtMoney(resumoCalculado.valorSugeridoEstorno));
     }
   }, [resumoCalculado.valorSugeridoEstorno, estornoEditadoManualmente]);
 
-  // Consulta simulação oficial no backend sempre que quantidades ou frete mudarem
+  useEffect(() => {
+    if (!painelAberto || resumoCalculado.totalUnidadesOperacao <= 0) {
+      setAcaoFiscalBling('NENHUMA');
+      return;
+    }
+
+    if (fluxo === 'CANCELAMENTO_ANTES_ENVIO' && infoPrazoNfe.podeCancelarNfe) {
+      if (temNfeVinculada) {
+        setAcaoFiscalBling(
+          resumoCalculado.operacaoTotalItens ? 'CANCELAR_NFE_TOTAL' : 'CANCELAR_E_REEMITIR_NFE'
+        );
+      } else {
+        setAcaoFiscalBling('NENHUMA');
+      }
+    } else if (temNfeVinculada && !infoPrazoNfe.estaPendenteSemNota) {
+      setAcaoFiscalBling(
+        resumoCalculado.operacaoTotalItens ? 'NFE_DEVOLUCAO_TOTAL' : 'NFE_DEVOLUCAO_PARCIAL'
+      );
+    } else {
+      setAcaoFiscalBling('NENHUMA');
+    }
+  }, [
+    painelAberto,
+    fluxo,
+    temNfeVinculada,
+    infoPrazoNfe.podeCancelarNfe,
+    infoPrazoNfe.estaPendenteSemNota,
+    resumoCalculado.operacaoTotalItens,
+    resumoCalculado.totalUnidadesOperacao,
+  ]);
+
   useEffect(() => {
     if (!painelAberto) return;
 
     const itensPayload = (pedido.itens || []).map((it) => ({
       itemId: it.id,
-      quantidadeOperacao: itensState[it.id]?.quantidadeOperacao ?? 0,
+      quantidadeOperacao: toNum(itensState[it.id]?.quantidadeOperacao, 0),
     }));
 
     const controller = new AbortController();
@@ -266,8 +428,12 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
   }, [painelAberto, pedido.id, pedido.itens, itensState, fluxo, incluirFreteNoEstorno, apiUrl, adminFetch]);
 
   const handleTrocarFluxo = (novoFluxo: TipoOperacaoPosVenda) => {
+    if (novoFluxo === 'CANCELAMENTO_ANTES_ENVIO' && !infoPrazoNfe.podeCancelarNfe) {
+      setFluxo('DEVOLUCAO_POS_ENVIO');
+      return;
+    }
+
     setFluxo(novoFluxo);
-    setAcaoFiscalBling('NENHUMA');
     const motivoDefault: MotivoEstoquePosVenda =
       novoFluxo === 'CANCELAMENTO_ANTES_ENVIO'
         ? 'Estorno ou Cancelamento de Pedido'
@@ -286,7 +452,7 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
   };
 
   const handleAlterarQtdItem = (itemId: string, qtdMax: number, novaQtd: number) => {
-    const validada = Math.max(0, Math.min(qtdMax, Math.floor(Number(novaQtd) || 0)));
+    const validada = Math.max(0, Math.min(qtdMax, Math.floor(toNum(novaQtd, 0))));
     setEstornoEditadoManualmente(false);
     setItensState((prev) => ({
       ...prev,
@@ -306,7 +472,7 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
       (pedido.itens || []).forEach((it) => {
         copia[it.id] = {
           ...copia[it.id],
-          quantidadeOperacao: Number(it.quantidade || 0),
+          quantidadeOperacao: toNum(it.quantidade, 0),
         };
       });
       return copia;
@@ -334,7 +500,7 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
     setItensState((prev) => {
       const copia = { ...prev };
       Object.keys(copia).forEach((itemId) => {
-        if ((copia[itemId]?.quantidadeOperacao ?? 0) > 0) {
+        if (toNum(copia[itemId]?.quantidadeOperacao, 0) > 0) {
           copia[itemId] = {
             ...copia[itemId],
             reporEstoque: true,
@@ -343,6 +509,25 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
       });
       return copia;
     });
+  };
+
+  const handleMarcarCanceladaClick = async () => {
+    if (!onMarcarNfeCancelada) return;
+    setMarcandoCancelada(true);
+    try {
+      await onMarcarNfeCancelada(pedido.id);
+    } finally {
+      setMarcandoCancelada(false);
+    }
+  };
+
+  const handleEmitirNovaNfeClick = async () => {
+    setEmitindoNovaNfe(true);
+    try {
+      await onEmitirNovaNfe(pedido.id);
+    } finally {
+      setEmitindoNovaNfe(false);
+    }
   };
 
   const handleConfirmarOperacao = async () => {
@@ -356,26 +541,32 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
       return;
     }
 
-    const valorEstornoNum = Number(String(valorEstornoManual).replace(',', '.'));
+    const valorEstornoNum = toNum(valorEstornoManual, NaN);
     if (
-      isNaN(valorEstornoNum) ||
+      Number.isNaN(valorEstornoNum) ||
       valorEstornoNum < 0 ||
       valorEstornoNum > resumoCalculado.saldoMaximoEstornavel
     ) {
       alert(
-        `Valor de estorno inválido. Informe entre R$ 0,00 e R$ ${resumoCalculado.saldoMaximoEstornavel.toFixed(
-          2
+        `Valor de estorno inválido. Informe entre R$ 0,00 e R$ ${fmtMoney(
+          resumoCalculado.saldoMaximoEstornavel
         )}.`
       );
       return;
     }
 
+    const motivoFinalEnvio = prepararMotivoParaEnvio(motivoGeral, acaoFiscalBling);
+    if (motivoFinalEnvio !== motivoGeral.trim()) {
+      setMotivoGeral(motivoFinalEnvio);
+    }
+
     const itensParaEnviar = (pedido.itens || []).map((it) => {
       const st = itensState[it.id];
+      const qtdOp = toNum(st?.quantidadeOperacao, 0);
       return {
         itemId: it.id,
-        quantidadeOperacao: st?.quantidadeOperacao ?? 0,
-        reporEstoque: Boolean(st?.reporEstoque && (st?.quantidadeOperacao ?? 0) > 0),
+        quantidadeOperacao: qtdOp,
+        reporEstoque: Boolean(st?.reporEstoque && qtdOp > 0),
         motivoEstoque: st?.motivoEstoque || 'Devolução de Clientes',
         avaliacaoObservacao: st?.avaliacaoObservacao || '',
       };
@@ -388,14 +579,15 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
     const textoConfirmacao = [
       `Confirma a operação de ${
         fluxo === 'CANCELAMENTO_ANTES_ENVIO'
-          ? 'Cancelamento / Ajuste Antes do Envio'
-          : 'Devolução Pós-Envio / Entrega'
+          ? 'Cancelamento (Até 24h · Não Enviado)'
+          : 'Devolução / Estorno Fiscal'
       }?`,
       `• Peças selecionadas: ${resumoCalculado.totalUnidadesOperacao} un`,
       `• Peças que retornarão ao estoque: ${qtdItensRepostos} un (triagem manual)`,
-      `• Novo valor do pedido: R$ ${resumoCalculado.novoValorPedido.toFixed(2)}`,
+      `• Novo valor do pedido: R$ ${fmtMoney(resumoCalculado.novoValorPedido)}`,
+      `• Orientação fiscal Bling: ${acaoFiscalBling}`,
       estornarNoMercadoPago && pedido.mpPaymentId && valorEstornoNum > 0
-        ? `• Estorno automático no Mercado Pago: R$ ${valorEstornoNum.toFixed(2)}`
+        ? `• Estorno automático no Mercado Pago: R$ ${fmtMoney(valorEstornoNum)}`
         : `• Estorno no Mercado Pago: Não será disparado nesta ação`,
     ].join('\n');
 
@@ -408,7 +600,7 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           fluxo,
-          motivoGeral: motivoGeral.trim(),
+          motivoGeral: motivoFinalEnvio,
           itens: itensParaEnviar,
           incluirFreteNoEstorno,
           valorEstornoManual: valorEstornoNum,
@@ -423,7 +615,8 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
       }
 
       alert(data?.message || 'Operação registrada com sucesso!');
-      setPainelAberto(false);
+      handleLimparSelecao();
+      setMotivoGeral('');
       await onSucessoOperacao();
     } catch (err: any) {
       alert(err?.message || 'Erro ao comunicar com o servidor.');
@@ -436,15 +629,33 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
     return null;
   }
 
+  const exigeJustificativaLongaBling =
+    infoPrazoNfe.podeCancelarNfe &&
+    temNfeVinculada &&
+    (acaoFiscalBling === 'CANCELAR_NFE_TOTAL' || acaoFiscalBling === 'CANCELAR_E_REEMITIR_NFE');
+  const motivoCurtoParaBling =
+    exigeJustificativaLongaBling && motivoGeral.trim().length > 0 && motivoGeral.trim().length < 15;
+
+  const mostrarBotaoReemitirNfe =
+    infoPrazoNfe.podeCancelarNfe &&
+    statusAptoParaCancelamentoFiscal &&
+    !temNfeAutorizada &&
+    resumoCalculado.totalUnidadesOperacao === 0 &&
+    !processando;
+
   return (
     <div className={styles.posVendaWrapper}>
       <div className={styles.posVendaHeaderBar}>
         <div>
           <h4 className={styles.posVendaTitle}>
-            🔄 Devolução de Peças, Cancelamento por Item &amp; Reposição Manual
+            {infoPrazoNfe.podeCancelarNfe
+              ? '🚫 Cancelamento de Pedido & Reposição Manual (Até 24h)'
+              : '🔄 Devolução / Estorno de Peças & Reposição Manual'}
           </h4>
           <p className={styles.posVendaSubtitle}>
-            Selecione quantidades fracionadas, avalie peças devolvidas antes de repor no estoque, recalcule o valor do pedido e gerencie a NF-e na Bling.
+            {infoPrazoNfe.podeCancelarNfe
+              ? 'Pedido dentro das 24h e sem envio: selecione quantidades, gerencie reposição manual, calcule o estorno e trate a NF-e na Bling.'
+              : 'Selecione quantidades fracionadas, avalie peças devolvidas antes de repor no estoque, recalcule o valor do pedido e gerencie a NF-e na Bling.'}
           </p>
         </div>
 
@@ -453,42 +664,42 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
           className={painelAberto ? styles.btnFecharPosVenda : styles.btnAbrirPosVenda}
           onClick={() => setPainelAberto((prev) => !prev)}
         >
-          {painelAberto ? '✕ Fechar Painel Pós-Venda' : '🛠️ Gerenciar Itens / Devolução'}
+          {painelAberto
+            ? '✕ Fechar Painel Pós-Venda'
+            : infoPrazoNfe.podeCancelarNfe
+              ? '🚫 Gerenciar Cancelamento'
+              : '🛠️ Gerenciar Itens / Devolução'}
         </button>
       </div>
 
       {painelAberto && (
         <div className={styles.posVendaBody}>
-          {/* 1. SELETOR DE CENÁRIO (ANTES DO ENVIO VS APÓS ENVIO/ENTREGA) */}
           <div className={styles.fluxoSelectorGrid}>
-            <button
-              type="button"
-              className={`${styles.fluxoCardBtn} ${
-                fluxo === 'CANCELAMENTO_ANTES_ENVIO' ? styles.fluxoCardActive : ''
-              }`}
-              onClick={() => handleTrocarFluxo('CANCELAMENTO_ANTES_ENVIO')}
-            >
-              <strong>📦 1. Antes do Envio (Cancelamento / Ajuste)</strong>
-              <span>
-                Mercadoria ainda não saiu. Permite cancelar item/quantidade, cancelar NF-e (até 24h) e emitir nova NF-e com os itens restantes.
-              </span>
-            </button>
-
-            <button
-              type="button"
-              className={`${styles.fluxoCardBtn} ${
-                fluxo === 'DEVOLUCAO_POS_ENVIO' ? styles.fluxoCardActive : ''
-              }`}
-              onClick={() => handleTrocarFluxo('DEVOLUCAO_POS_ENVIO')}
-            >
-              <strong>📬 2. Já Enviado / Entregue (Devolução &amp; Triagem)</strong>
-              <span>
-                Peça retornou do cliente. Avalie o estado físico antes de repor ao estoque e emita NF-e de Devolução (Parcial ou Total) na Bling.
-              </span>
-            </button>
+            {infoPrazoNfe.podeCancelarNfe ? (
+              <button
+                type="button"
+                className={`${styles.fluxoCardBtn} ${styles.fluxoCardActive}`}
+                onClick={() => handleTrocarFluxo('CANCELAMENTO_ANTES_ENVIO')}
+              >
+                <strong>📦 Cancelamento (Até 24h · Pago · Não Enviado)</strong>
+                <span>
+                  Mercadoria não saiu e está dentro de 24h: cancele a NF-e na Bling (se já emitida), faça a reposição manual e o estorno necessário.
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className={`${styles.fluxoCardBtn} ${styles.fluxoCardActive}`}
+                onClick={() => handleTrocarFluxo('DEVOLUCAO_POS_ENVIO')}
+              >
+                <strong>↩️ Devolução / Estorno Fiscal (Enviado/Entregue ou &gt; 24h)</strong>
+                <span>
+                  Faça a triagem manual antes de repor ao estoque e emita NF-e de Devolução (parcial ou total) na Bling referenciando a nota original.
+                </span>
+              </button>
+            )}
           </div>
 
-          {/* 2. ATALHOS RÁPIDOS DE SELEÇÃO */}
           <div className={styles.atalhosToolbar}>
             <span className={styles.atalhosLabel}>Atalhos rápidos:</span>
             <button
@@ -496,7 +707,7 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
               className={styles.btnAtalho}
               onClick={handleDevolverOuCancelarTodas}
             >
-              {fluxo === 'CANCELAMENTO_ANTES_ENVIO'
+              {infoPrazoNfe.podeCancelarNfe
                 ? 'Selecionar todas as peças para cancelar'
                 : 'Devolver todas as peças do pedido'}
             </button>
@@ -521,38 +732,41 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
             )}
           </div>
 
-          {/* 3. LISTA DE ITENS COM QUANTIDADE FRACIONADA E TRIAGEM INDIVIDUAL */}
           <div className={styles.itensList}>
             {pedido.itens.map((item) => {
-              const qtdOriginal = Number(item.quantidade || 0);
-              const precoUnit = Number(item.precoUnitario || 0);
+              const qtdOriginal = toNum(item.quantidade, 0);
+              const precoUnit = toNum(item.precoUnitario, 0);
+              const corTexto = extrairTextoSeguro(item.corNome, 'Padrão');
+              const tamanhoTexto = extrairTextoSeguro(item.tamanho || item.tamanhoNome, 'Único');
+              const nomeTexto = extrairTextoSeguro(item.nomeProduto || item.produtoNome, 'Produto');
+
               const stateItem = itensState[item.id] || {
                 quantidadeOperacao: 0,
                 reporEstoque: false,
-                motivoEstoque:
-                  fluxo === 'CANCELAMENTO_ANTES_ENVIO'
-                    ? 'Estorno ou Cancelamento de Pedido'
-                    : 'Devolução de Clientes',
+                motivoEstoque: infoPrazoNfe.podeCancelarNfe
+                  ? 'Estorno ou Cancelamento de Pedido'
+                  : 'Devolução de Clientes',
                 avaliacaoObservacao: '',
               };
-              const qtdRestante = Math.max(0, qtdOriginal - stateItem.quantidadeOperacao);
+              const qtdOp = toNum(stateItem.quantidadeOperacao, 0);
+              const qtdRestante = Math.max(0, qtdOriginal - qtdOp);
 
               return (
                 <div
                   key={item.id}
                   className={`${styles.itemCard} ${
-                    stateItem.quantidadeOperacao > 0 ? styles.itemCardSelecionado : ''
+                    qtdOp > 0 ? styles.itemCardSelecionado : ''
                   }`}
                 >
                   <div className={styles.itemTopRow}>
                     <div className={styles.itemInfo}>
                       <strong className={styles.itemNome}>
-                        {item.nomeProduto || item.produtoNome || 'Produto'}
+                        {nomeTexto}
                       </strong>
                       <span className={styles.itemMeta}>
-                        Cor: <strong>{item.corNome || 'Padrão'}</strong> · Tam:{' '}
-                        <strong>{item.tamanho || item.tamanhoNome || 'Único'}</strong> · Unitário:{' '}
-                        <strong>R$ {precoUnit.toFixed(2)}</strong>
+                        Cor: <strong>{corTexto}</strong> · Tam:{' '}
+                        <strong>{tamanhoTexto}</strong> · Unitário:{' '}
+                        <strong>R$ {fmtMoney(precoUnit)}</strong>
                       </span>
                       <span className={styles.itemMeta}>
                         Qtd no pedido: <strong>{qtdOriginal} un</strong> → Ficará no pedido:{' '}
@@ -564,22 +778,16 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
 
                     <div className={styles.qtdControlBox}>
                       <label className={styles.qtdLabel}>
-                        {fluxo === 'CANCELAMENTO_ANTES_ENVIO'
-                          ? 'Qtd a cancelar:'
-                          : 'Qtd devolvida:'}
+                        {infoPrazoNfe.podeCancelarNfe ? 'Qtd a cancelar:' : 'Qtd devolvida:'}
                       </label>
                       <div className={styles.qtdInputGroup}>
                         <button
                           type="button"
                           className={styles.btnStep}
                           onClick={() =>
-                            handleAlterarQtdItem(
-                              item.id,
-                              qtdOriginal,
-                              stateItem.quantidadeOperacao - 1
-                            )
+                            handleAlterarQtdItem(item.id, qtdOriginal, qtdOp - 1)
                           }
-                          disabled={stateItem.quantidadeOperacao <= 0}
+                          disabled={qtdOp <= 0}
                         >
                           −
                         </button>
@@ -587,9 +795,9 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
                           type="number"
                           min={0}
                           max={qtdOriginal}
-                          value={stateItem.quantidadeOperacao}
+                          value={qtdOp}
                           onChange={(e) =>
-                            handleAlterarQtdItem(item.id, qtdOriginal, Number(e.target.value))
+                            handleAlterarQtdItem(item.id, qtdOriginal, toNum(e.target.value, 0))
                           }
                           className={styles.qtdNumberInput}
                         />
@@ -597,13 +805,9 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
                           type="button"
                           className={styles.btnStep}
                           onClick={() =>
-                            handleAlterarQtdItem(
-                              item.id,
-                              qtdOriginal,
-                              stateItem.quantidadeOperacao + 1
-                            )
+                            handleAlterarQtdItem(item.id, qtdOriginal, qtdOp + 1)
                           }
-                          disabled={stateItem.quantidadeOperacao >= qtdOriginal}
+                          disabled={qtdOp >= qtdOriginal}
                         >
                           +
                         </button>
@@ -612,18 +816,18 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
                     </div>
                   </div>
 
-                  {/* CONTROLE MANUAL DE TRIAGEM E REPOSIÇÃO DE ESTOQUE */}
-                  {stateItem.quantidadeOperacao > 0 && (
+                  {qtdOp > 0 && (
                     <div className={styles.triagemBox}>
                       <label className={styles.checkboxReporLabel}>
                         <input
                           type="checkbox"
-                          checked={stateItem.reporEstoque}
+                          checked={Boolean(stateItem.reporEstoque)}
                           onChange={(e) =>
                             setItensState((prev) => ({
                               ...prev,
                               [item.id]: {
                                 ...stateItem,
+                                quantidadeOperacao: qtdOp,
                                 reporEstoque: e.target.checked,
                               },
                             }))
@@ -631,7 +835,7 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
                         />
                         <span>
                           <strong>
-                            Repor {stateItem.quantidadeOperacao} un no estoque agora
+                            Repor {qtdOp} un no estoque agora
                           </strong>{' '}
                           (marque somente se a peça já foi avaliada e está apta para revenda)
                         </span>
@@ -648,6 +852,7 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
                                   ...prev,
                                   [item.id]: {
                                     ...stateItem,
+                                    quantidadeOperacao: qtdOp,
                                     motivoEstoque: e.target.value as MotivoEstoquePosVenda,
                                   },
                                 }))
@@ -670,12 +875,13 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
                           <input
                             type="text"
                             placeholder="Obs. da avaliação física (opcional: ex. peça aguardando envio / reprovada por mancha)..."
-                            value={stateItem.avaliacaoObservacao}
+                            value={stateItem.avaliacaoObservacao || ''}
                             onChange={(e) =>
                               setItensState((prev) => ({
                                 ...prev,
                                 [item.id]: {
                                   ...stateItem,
+                                  quantidadeOperacao: qtdOp,
                                   avaliacaoObservacao: e.target.value,
                                 },
                               }))
@@ -691,7 +897,6 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
             })}
           </div>
 
-          {/* 4. RECÁLCULO DO PEDIDO, REGRA DO FRETE E ESTORNO MERCADO PAGO */}
           <div className={styles.recalculoCard}>
             <h5 className={styles.sectionHeading}>
               💰 Recálculo do Pedido &amp; Estorno no Mercado Pago
@@ -709,10 +914,7 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
                   }}
                 />
                 <span>
-                  Incluir o valor do frete (<strong>R$ {resumoCalculado.fretePedido.toFixed(2)}</strong>) no estorno
-                  <small className={styles.freteHint}>
-                    (Recomendado manter desmarcado em devolução parcial de item e marcar em cancelamento antes do envio ou devolução total)
-                  </small>
+                  Incluir o valor do frete (<strong>R$ {fmtMoney(resumoCalculado.fretePedido)}</strong>) no estorno
                 </span>
               </label>
             </div>
@@ -720,21 +922,21 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
             <div className={styles.resumoValoresGrid}>
               <div className={styles.valorBox}>
                 <span>Valor Original Pago</span>
-                <strong>R$ {resumoCalculado.valorOriginalPedido.toFixed(2)}</strong>
+                <strong>R$ {fmtMoney(resumoCalculado.valorOriginalPedido)}</strong>
               </div>
               <div className={styles.valorBox}>
                 <span>Peças Canceladas / Devolvidas</span>
                 <strong style={{ color: '#b91c1c' }}>
-                  − R$ {resumoCalculado.subtotalOperacao.toFixed(2)}
+                  − R$ {fmtMoney(resumoCalculado.subtotalOperacao)}
                 </strong>
               </div>
               <div className={styles.valorBox}>
                 <span>Frete Estornado</span>
-                <strong>R$ {resumoCalculado.valorFreteNoEstorno.toFixed(2)}</strong>
+                <strong>R$ {fmtMoney(resumoCalculado.valorFreteNoEstorno)}</strong>
               </div>
               <div className={styles.valorBoxDestaque}>
                 <span>Novo Valor do Pedido</span>
-                <strong>R$ {resumoCalculado.novoValorPedido.toFixed(2)}</strong>
+                <strong>R$ {fmtMoney(resumoCalculado.novoValorPedido)}</strong>
               </div>
             </div>
 
@@ -742,7 +944,7 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
               <div className={styles.campoGrupo}>
                 <label>
                   Valor a Estornar (R$) · Máx. disponível: R${' '}
-                  {resumoCalculado.saldoMaximoEstornavel.toFixed(2)}
+                  {fmtMoney(resumoCalculado.saldoMaximoEstornavel)}
                 </label>
                 <input
                   type="number"
@@ -775,109 +977,159 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
             </div>
           </div>
 
-          {/* 5. AÇÕES FISCAIS MANUAIS NA BLING (CONFORME O FLUXO ESCOLHIDO) */}
           <div className={styles.fiscalCard}>
-            <h5 className={styles.sectionHeading}>
-              🧾 Ação Fiscal Manual na Bling ({temNfeAutorizada ? `NF-e #${pedido.nfeNumero || 'Autorizada'}` : 'Sem NF-e autorizada'})
-            </h5>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '8px',
+                flexWrap: 'wrap',
+              }}
+            >
+              <h5 className={styles.sectionHeading} style={{ margin: 0 }}>
+                🧾 Orientação Fiscal da NF-e (
+                {temNfeAutorizada
+                  ? `NF-e #${pedido.nfeNumero || 'Autorizada'}`
+                  : pedido.nfeStatus === 'CANCELADA'
+                    ? 'NF-e Cancelada'
+                    : temNfeVinculada
+                      ? `NF-e #${pedido.nfeNumero || pedido.blingNfeId}`
+                      : 'Sem NF-e'}
+                ) · {infoPrazoNfe.textoRestante}
+              </h5>
 
-            {fluxo === 'CANCELAMENTO_ANTES_ENVIO' ? (
-              <div className={styles.fiscalContent}>
-                <p className={styles.fiscalHelpText}>
-                  {temNfeAutorizada && dentroDas24Horas
-                    ? '✅ A NF-e está dentro do prazo de 24h e a mercadoria não saiu: cancele a NF-e original na Bling e, se sobraram itens no pedido, emita a nova NF-e.'
-                    : temNfeAutorizada
-                      ? '⚠️ Atenção: Já se passaram mais de 24h da emissão. Se a SEFAZ não permitir o cancelamento simples na Bling, emita uma NF-e de Entrada/Devolução referenciando a nota original.'
-                      : 'Este pedido ainda não possui NF-e autorizada. Após ajustar os itens e valores, você pode emitir a NF-e normalmente.'}
-                </p>
+              <button
+                type="button"
+                onClick={() => setMostrarGuiaCenarios((prev) => !prev)}
+                title="Ver os 4 cenários de cancelamento e devolução/estorno"
+                aria-label="Ver os 4 cenários de cancelamento e devolução/estorno"
+                style={{
+                  width: '24px',
+                  height: '24px',
+                  borderRadius: '999px',
+                  border: '1px solid #94a3b8',
+                  background: '#fff',
+                  color: '#0f172a',
+                  fontWeight: 700,
+                  fontSize: '0.8rem',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                i
+              </button>
+            </div>
 
-                <div className={styles.fiscalButtonsRow}>
-                  {temNfeAutorizada && (
-                    <>
-                      <a
-                        href="https://www.bling.com.br/notas.fiscais.php"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className={styles.btnFiscalOutline}
-                        onClick={() => {
-                          setAcaoFiscalBling('CANCELAR_NFE_24H');
-                          setNfeCanceladaManualmente(true);
-                        }}
-                      >
-                        1️⃣ Abrir Bling para Cancelar NF-e Original
-                      </a>
-
-                      {!resumoCalculado.operacaoTotalItens && (
-                        <button
-                          type="button"
-                          className={styles.btnFiscalPrimary}
-                          disabled={!nfeCanceladaManualmente}
-                          title={
-                            !nfeCanceladaManualmente
-                              ? 'Primeiro cancele a NF-e original na Bling para liberar a emissão da nova NF-e'
-                              : 'Enfileirar nova NF-e com os itens restantes'
-                          }
-                          onClick={async () => {
-                            setAcaoFiscalBling('EMITIR_NOVA_NFE');
-                            await onEmitirNovaNfe(pedido.id);
-                          }}
-                        >
-                          2️⃣ Emitir Nova NF-e (Itens Restantes)
-                        </button>
-                      )}
-                    </>
-                  )}
-                </div>
-              </div>
-            ) : (
-              <div className={styles.fiscalContent}>
-                <p className={styles.fiscalHelpText}>
-                  Como a mercadoria já saiu/foi entregue, a NF-e original <strong>não</strong> é cancelada. Na Bling, abra a nota original, clique em <strong>Gerar NF-e de devolução</strong> e use a natureza <strong>Devolução de venda (Entrada · CFOP 1.202 / 2.202)</strong>:
-                </p>
-
-                <div className={styles.fiscalButtonsRow}>
-                  <a
-                    href="https://www.bling.com.br/notas.fiscais.php"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className={
-                      resumoCalculado.operacaoTotalItens
-                        ? styles.btnFiscalOutline
-                        : styles.btnFiscalPrimary
-                    }
-                    onClick={() => setAcaoFiscalBling('NFE_DEVOLUCAO_PARCIAL')}
-                  >
-                    📄 Emitir NF-e de Devolução Parcial na Bling
-                  </a>
-
-                  <a
-                    href="https://www.bling.com.br/notas.fiscais.php"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className={
-                      resumoCalculado.operacaoTotalItens
-                        ? styles.btnFiscalPrimary
-                        : styles.btnFiscalOutline
-                    }
-                    onClick={() => setAcaoFiscalBling('NFE_DEVOLUCAO_TOTAL')}
-                  >
-                    📑 Emitir NF-e de Devolução Total na Bling
-                  </a>
-                </div>
+            {mostrarGuiaCenarios && (
+              <div
+                style={{
+                  marginTop: '10px',
+                  padding: '10px 12px',
+                  borderRadius: '8px',
+                  background: '#fff',
+                  border: '1px solid #cbd5e1',
+                  fontSize: '0.8rem',
+                  color: '#334155',
+                  lineHeight: 1.45,
+                }}
+              >
+                <strong>Cenários da NF-e:</strong>
+                <ul style={{ margin: '6px 0 0 0', paddingLeft: '18px' }}>
+                  <li>
+                    <strong>Dentro de 24h + Pago + Não enviado/entregue:</strong> Pode{' '}
+                    <strong>cancelar</strong> a NF-e na Bling (e reemitir com itens restantes se parcial).
+                  </li>
+                  <li>
+                    <strong>Dentro de 24h + Já enviado/entregue:</strong> Não cancela; nota precisa ser{' '}
+                    <strong>estornada/devolvida</strong> via NF-e de Devolução na Bling.
+                  </li>
+                  <li>
+                    <strong>Passou de 24h + Não enviado/entregue:</strong> Prazo vencido; nota precisa ser{' '}
+                    <strong>estornada/devolvida</strong> via NF-e de Devolução na Bling.
+                  </li>
+                  <li>
+                    <strong>Passou de 24h + Já enviado/entregue:</strong> Nota precisa ser{' '}
+                    <strong>estornada/devolvida</strong> via NF-e de Devolução na Bling.
+                  </li>
+                </ul>
               </div>
             )}
+
+            <p className={styles.fiscalHelpText} style={{ marginTop: '8px' }}>
+              {infoPrazoNfe.estaPendenteSemNota
+                ? 'Pedido ainda está PENDENTE e sem NF-e vinculada. Não há nota fiscal gerada para cancelar ou devolver.'
+                : infoPrazoNfe.podeCancelarNfe
+                  ? resumoCalculado.operacaoTotalItens
+                    ? '✅ Cenário de cancelamento válido: pedido pago, não enviado/entregue e dentro de 24h. Cancele a NF-e na Bling (se já autorizada) e clique em "Marcar NF-e como Cancelada".'
+                    : '✅ Cenário de cancelamento parcial válido: pedido pago, não enviado/entregue e dentro de 24h. Cancele a NF-e original na Bling, confirme a operação aqui e só depois clique em "Enfileirar Nova NF-e (Itens Restantes)".'
+                  : infoPrazoNfe.enviadoOuEntregue
+                    ? '↩️ Nota precisa ser estornada/devolvida: o pedido já consta como ENVIADO ou ENTREGUE. Emita uma NF-e de Devolução na Bling referenciando a NF-e original.'
+                    : '↩️ Nota precisa ser estornada/devolvida: o prazo de 24h já passou. Emita uma NF-e de Devolução na Bling referenciando a NF-e original.'}
+            </p>
+
+            <div className={styles.fiscalButtonsRow}>
+              <a
+                href="https://www.bling.com.br/notas.fiscais.php"
+                target="_blank"
+                rel="noopener noreferrer"
+                className={styles.btnFiscalOutline}
+              >
+                🔗 Abrir Notas Fiscais na Bling
+              </a>
+
+              {onMarcarNfeCancelada &&
+                infoPrazoNfe.podeCancelarNfe &&
+                temNfeVinculada &&
+                pedido.nfeStatus !== 'CANCELADA' && (
+                  <button
+                    type="button"
+                    className={styles.btnFiscalOutline}
+                    disabled={marcandoCancelada}
+                    onClick={handleMarcarCanceladaClick}
+                  >
+                    {marcandoCancelada ? '⏳ Marcando...' : '🚫 Marcar NF-e como Cancelada'}
+                  </button>
+                )}
+
+              {mostrarBotaoReemitirNfe && (
+                <button
+                  type="button"
+                  className={styles.btnFiscalPrimary}
+                  disabled={emitindoNovaNfe}
+                  onClick={handleEmitirNovaNfeClick}
+                >
+                  {emitindoNovaNfe
+                    ? '⏳ Enfileirando...'
+                    : '🧾 Enfileirar Nova NF-e (Itens Restantes)'}
+                </button>
+              )}
+            </div>
           </div>
 
-          {/* 6. MOTIVO OBRIGATÓRIO E CONFIRMAÇÃO FINAL */}
           <div className={styles.confirmFooterBox}>
             <div className={styles.campoGrupo}>
               <label>Motivo da Devolução / Cancelamento (Obrigatório · Auditoria)</label>
               <input
                 type="text"
-                placeholder="Ex: Cliente solicitou troca de tamanho e devolveu 1 unidade; peça aprovada na triagem."
+                placeholder="Ex: Cancelamento antes do envio / Devolução parcial de 1 unidade na triagem."
                 value={motivoGeral}
                 onChange={(e) => setMotivoGeral(e.target.value)}
               />
+              {motivoCurtoParaBling && (
+                <small
+                  style={{
+                    color: '#92400e',
+                    fontSize: '0.76rem',
+                    marginTop: '4px',
+                    display: 'block',
+                  }}
+                >
+                  A SEFAZ/Bling exige pelo menos 15 caracteres para cancelar NF-e; ao confirmar, o motivo será completado automaticamente para não gerar erro.
+                </small>
+              )}
             </div>
 
             <div className={styles.confirmButtonsRow}>
@@ -897,9 +1149,9 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
               >
                 {processando
                   ? '⏳ Processando...'
-                  : `💾 Confirmar Operação (${resumoCalculado.totalUnidadesOperacao} un · Estorno R$ ${Number(
-                      valorEstornoManual || 0
-                    ).toFixed(2)})`}
+                  : `💾 Confirmar Operação (${resumoCalculado.totalUnidadesOperacao} un · Estorno R$ ${fmtMoney(
+                      valorEstornoManual
+                    )})`}
               </button>
             </div>
           </div>

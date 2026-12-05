@@ -66,23 +66,25 @@ async function registrarLogAdminSeguro(
   req: Request,
   acao: string,
   detalhes: string,
-  pedidoId?: string
+  _pedidoId?: string
 ) {
   try {
     const adminId = Number(
-      (req as any).user?.id || (req as any).userId || (req as any).user?.userId || 0
+      (req as any).admin?.id ||
+        (req as any).admin?.adminId ||
+        (req as any).user?.id ||
+        (req as any).userId ||
+        (req as any).user?.userId ||
+        0
     );
-    const logModel = (prisma as any).logAtividade;
-    if (logModel && typeof logModel.create === 'function') {
-      await logModel.create({
-        data: {
-          acao,
-          descricao: detalhes,
-          ...(adminId ? { userId: adminId } : {}),
-          ...(pedidoId ? { pedidoId } : {}),
-        },
-      });
-    }
+    if (!adminId) return;
+
+    await prisma.logAtividade.create({
+      data: {
+        acao: `${acao}: ${detalhes}`,
+        adminId,
+      },
+    });
   } catch (err) {
     console.warn('[LogAtividade Balcão] Não foi possível gravar log opcional:', err);
   }

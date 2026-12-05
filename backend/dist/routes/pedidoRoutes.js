@@ -8,17 +8,6 @@ const authAdminMiddleware_1 = require("../middlewares/authAdminMiddleware");
 const router = (0, express_1.Router)();
 exports.pedidoRoutes = router;
 // ==========================================
-// ROTAS EXCLUSIVAS DO PAINEL ADMIN
-// ==========================================
-// Rota do Painel Admin (Retorna TODOS os pedidos do banco)
-router.get('/pedidos', authAdminMiddleware_1.ensureAdminAuthenticated, pedidoController_1.pedidoController.listarTodosPedidos);
-// Bloco 2: Registrar compra no balcão / WhatsApp pelo painel admin
-router.post('/pedidos/balcao', authAdminMiddleware_1.ensureAdminAuthenticated, pedidoController_1.pedidoController.criarPedidoBalcao);
-// Atualização de Status (Admin)
-router.patch('/pedidos/:id/status', authAdminMiddleware_1.ensureAdminAuthenticated, pedidoController_1.pedidoController.atualizarStatus);
-// Atualização de Rastreio (Admin)
-router.patch('/pedidos/:id/rastreio', authAdminMiddleware_1.ensureAdminAuthenticated, pedidoController_1.pedidoController.atualizarRastreio);
-// ==========================================
 // ROTAS DO CLIENTE / COMPRADOR (E-COMMERCE)
 // ==========================================
 // Histórico "Meus Pedidos" do cliente logado
@@ -26,8 +15,17 @@ router.get('/pedidos/meus', auth_1.authMiddleware, pedidoController_1.pedidoCont
 // Rota para refazer/atualizar o pagamento do pedido existente (sem gerar ID novo)
 router.post('/pedidos/:id/atualizar-pagamento', auth_1.authMiddleware, pedidoController_1.pedidoController.atualizarPagamentoExistente);
 // ==========================================
-// ROTAS COMPARTILHADAS / DETALHES
+// ROTAS EXCLUSIVAS DO PAINEL ADMIN
 // ==========================================
-// Se o admin precisa visualizar detalhes de qualquer pedido via ID,
-// use authAdminMiddleware ou crie um middleware flexível.
+// Lista TODOS os pedidos da loja
+router.get('/pedidos', authAdminMiddleware_1.ensureAdminAuthenticated, pedidoController_1.pedidoController.listarTodosPedidos);
+// Registrar compra no balcão / WhatsApp pelo painel admin
+router.post('/pedidos/balcao', authAdminMiddleware_1.ensureAdminAuthenticated, pedidoController_1.pedidoController.criarPedidoBalcao);
+// Atualização de Status (Admin)
+router.patch('/pedidos/:id/status', authAdminMiddleware_1.ensureAdminAuthenticated, pedidoController_1.pedidoController.atualizarStatus);
+// Atualização de Rastreio (Admin)
+router.patch('/pedidos/:id/rastreio', authAdminMiddleware_1.ensureAdminAuthenticated, pedidoController_1.pedidoController.atualizarRastreio);
+// ==========================================
+// DETALHES DO PEDIDO (ADMIN)
+// ==========================================
 router.get('/pedidos/:id', authAdminMiddleware_1.ensureAdminAuthenticated, pedidoController_1.pedidoController.buscarPorId);

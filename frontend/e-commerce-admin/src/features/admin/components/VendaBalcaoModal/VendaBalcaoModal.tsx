@@ -108,6 +108,7 @@ interface VendaBalcaoModalProps {
 type FormaPagamentoBalcao = 'PAGO_BALCAO' | 'PIX_MP' | 'LINK_MP';
 type TipoFaturamentoBalcao = 'PF' | 'PJ';
 type IndicadorIEBalcao = 'CONTRIBUINTE' | 'ISENTO' | 'NAO_CONTRIBUINTE';
+type TipoDescontoBalcao = 'NENHUM' | 'CUPOM' | 'VALOR' | 'PERCENTUAL';
 
 function formatarMoeda(valor: number): string {
   return valor.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
@@ -284,7 +285,7 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
   const [quantidadeAdd, setQuantidadeAdd] = useState<number>(1);
   const [itensCarrinho, setItensCarrinho] = useState<ItemCarrinhoBalcao[]>([]);
 
-  // Entrega (Etapa 3 -> tipo: 'ENTREGA'), Cotação de Frete e Pagamento
+  // Entrega (Etapa 3 -> tipo: 'ENTREGA'), Cotação de Frete, Desconto e Pagamento
   const [retiradaNoBalcao, setRetiradaNoBalcao] = useState<boolean>(true);
   const [cadastrarEnderecoEntregaDiferente, setCadastrarEnderecoEntregaDiferente] =
     useState<boolean>(false);
@@ -305,6 +306,18 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
   const [erroFrete, setErroFrete] = useState<string | null>(null);
   const [opcoesFrete, setOpcoesFrete] = useState<OpcaoFreteCotada[]>([]);
   const [opcaoFreteSelecionadaId, setOpcaoFreteSelecionadaId] = useState<string>('');
+
+  // Desconto (Cupom da loja ou Desconto manual da loja)
+  const [tipoDesconto, setTipoDesconto] = useState<TipoDescontoBalcao>('NENHUM');
+  const [codigoCupom, setCodigoCupom] = useState('');
+  const [cupomAplicado, setCupomAplicado] = useState<{
+    codigo: string;
+    descricao?: string;
+    valorCalculado: number;
+  } | null>(null);
+  const [valorDescontoManual, setValorDescontoManual] = useState<string>('');
+  const [aplicandoCupom, setAplicandoCupom] = useState(false);
+  const [erroDesconto, setErroDesconto] = useState<string | null>(null);
 
   const [formaPagamento, setFormaPagamento] = useState<FormaPagamentoBalcao>('PAGO_BALCAO');
   const [observacao, setObservacao] = useState('');
@@ -392,7 +405,6 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
     [todosClientes, clienteIdSelecionado]
   );
 
-  // Busca dados completos e endereços do cliente quando selecionado
   useEffect(() => {
     if (!isOpen || !clienteIdSelecionado || modoCliente !== 'EXISTENTE') return;
 
@@ -485,7 +497,6 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
     [clienteSelecionado]
   );
 
-  // Endereço Fiscal do cliente: tipo 'FISCAL' ou 'AMBOS'
   const enderecoFiscalCliente = useMemo(() => {
     if (!clienteSelecionado) return null;
     if (clienteSelecionado.empresa?.enderecoFiscal) {
@@ -502,7 +513,6 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
     );
   }, [clienteSelecionado, enderecosClienteSelecionado]);
 
-  // Último endereço de entrega do cliente: prioriza tipo 'ENTREGA', depois 'AMBOS'
   const ultimoEnderecoEntregaCliente = useMemo(() => {
     if (!clienteSelecionado) return null;
     const entregas = enderecosClienteSelecionado.filter(
@@ -546,8 +556,6 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
     setIbgeEntrega(apenasDigitos(String(end.codigoIbge || '')));
   };
 
-  // Quando o checkbox de cadastrar/informar endereço diferente para entrega é marcado,
-  // busca automaticamente o último endereço com tipo ENTREGA no banco e auto-preenche
   useEffect(() => {
     if (!cadastrarEnderecoEntregaDiferente) return;
 
@@ -944,10 +952,94 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
     return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
   }, [retiradaNoBalcao, valorFrete]);
 
+  const descontoNumerico = useMemo(() => {
+    if (tipoDesconto === 'NENHUM' || subtotal <= 0) return 0;
+
+    if (tipoDesconto === 'CUPOM') {
+      if (!cupomAplicado) return 0;
+      const val = Number(cupomAplicado.valorCalculado || 0);
+      return Number.isFinite(val) && val > 0 ? Math.min(val, subtotal) : 0;
+    }
+
+    const parsed = Number(String(valorDescontoManual).replace(',', '.'));
+    if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+
+    if (tipoDesconto === 'PERCENTUAL') {
+      const pct = Math.min(100, parsed);
+      return Number(((subtotal * pct) / 100).toFixed(2));
+    }
+
+    return Math.min(Number(parsed.toFixed(2)), subtotal);
+  }, [tipoDesconto, cupomAplicado, valorDescontoManual, subtotal]);
+
   const totalGeral = useMemo(
-    () => Number((subtotal + freteNumerico).toFixed(2)),
-    [subtotal, freteNumerico]
+    () => Math.max(0, Number((subtotal + freteNumerico - descontoNumerico).toFixed(2))),
+    [subtotal, freteNumerico, descontoNumerico]
   );
+
+  const handleAplicarCupomLoja = async () => {
+    setErroDesconto(null);
+    const limpo = codigoCupom.trim().toUpperCase();
+
+    if (!limpo) {
+      setErroDesconto('Digite o código do cupom.');
+      return;
+    }
+    if (subtotal <= 0) {
+      setErroDesconto('Adicione ao menos um item antes de aplicar o cupom.');
+      return;
+    }
+
+    setAplicandoCupom(true);
+    try {
+      const res = await axios.post(
+        `${resolvedApiUrl}/cupons/validar`,
+        {
+          codigo: limpo,
+          subtotal,
+          valorPedido: subtotal,
+          clienteId:
+            modoCliente === 'EXISTENTE' && clienteIdSelecionado
+              ? clienteIdSelecionado
+              : undefined,
+        },
+        axiosConfig
+      );
+
+      const data: any = res.data;
+      const cupomObj = data?.cupom || data;
+      let calculado = Number(
+        data?.desconto ?? data?.valorDesconto ?? data?.descontoValor ?? 0
+      );
+
+      if (!calculado && cupomObj) {
+        const tipo = String(cupomObj.tipo || cupomObj.tipoDesconto || '').toUpperCase();
+        const rawVal = Number(cupomObj.valor ?? cupomObj.desconto ?? 0);
+        if (tipo.includes('PERC') || tipo === '%') {
+          calculado = Number(((subtotal * rawVal) / 100).toFixed(2));
+        } else {
+          calculado = rawVal;
+        }
+      }
+
+      calculado = Math.max(0, Math.min(Number(calculado.toFixed(2)), subtotal));
+
+      setCupomAplicado({
+        codigo: cupomObj?.codigo || limpo,
+        descricao: cupomObj?.descricao || undefined,
+        valorCalculado: calculado,
+      });
+    } catch (err: any) {
+      setCupomAplicado(null);
+      setErroDesconto(
+        err?.response?.data?.message ||
+          err?.response?.data?.error ||
+          'Cupom inválido ou não aplicável.'
+      );
+    } finally {
+      setAplicandoCupom(false);
+    }
+  };
 
   const cepEfetivoEntrega = useMemo(() => {
     const cepEntDigits = apenasDigitos(cepEntrega);
@@ -1378,6 +1470,10 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
         servicoFrete: retiradaNoBalcao
           ? 'Retirar na Loja'
           : servicoFrete.trim() || 'Entrega Combinada / WhatsApp',
+        descontoValor: descontoNumerico,
+        tipoDesconto,
+        cupomCodigo:
+          tipoDesconto === 'CUPOM' && cupomAplicado ? cupomAplicado.codigo : null,
         formaPagamentoBalcao: formaPagamento,
         observacaoBalcao: observacao.trim(),
       };
@@ -1422,7 +1518,7 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
 
   return (
     <div className={styles.overlay} onClick={onClose}>
-      <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
+      <div className={`${styles.modal} ${styles.vendaBalcaoModal}`} onClick={(e) => e.stopPropagation()}>
         <div className={styles.header}>
           <div className={styles.headerTitleGroup}>
             <h2 className={styles.title}>Venda no Balcão / WhatsApp</h2>
@@ -1528,7 +1624,7 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
 
                 {modoCliente === 'EXISTENTE' ? (
                   <>
-                    <div className={styles.grid2}>
+                    <div className={`${styles.grid2} ${styles.vendaBalcaoClienteBox}`}>
                       <div className={styles.field}>
                         <label className={styles.label}>
                           Buscar cliente ({todosClientes.length} na base)
@@ -1576,7 +1672,7 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
                     </div>
 
                     {buscaCliente.trim().length > 0 && clientesFiltrados.length > 0 && (
-                      <div className={styles.searchMatchesList}>
+                      <div className={`${styles.searchMatchesList} ${styles.vendaBalcaoClienteLista}`}>
                         {clientesFiltrados.slice(0, 6).map((c) => {
                           const selecionado = String(c.id) === String(clienteIdSelecionado);
                           const rotulo =
@@ -1588,7 +1684,7 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
                             <button
                               key={String(c.id)}
                               type="button"
-                              className={`${styles.searchMatchItem} ${
+                              className={`${styles.searchMatchItem} ${styles.vendaBalcaoClienteItem} ${
                                 selecionado ? styles.searchMatchItemActive : ''
                               }`}
                               onClick={() => setClienteIdSelecionado(String(c.id))}
@@ -2099,9 +2195,9 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
                 )}
               </div>
 
-              {/* 3. Entrega e Pagamento */}
+              {/* 3. Entrega, Desconto e Pagamento */}
               <div className={styles.section}>
-                <h3 className={styles.sectionTitle}>3. Entrega e Pagamento</h3>
+                <h3 className={styles.sectionTitle}>3. Entrega, Desconto e Pagamento</h3>
 
                 <label className={styles.checkboxLabel}>
                   <input
@@ -2313,6 +2409,139 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
                   </div>
                 )}
 
+                <div className={styles.subSectionBox}>
+                  <div className={styles.subSectionHeader}>
+                    <h4 className={styles.subSectionTitle}>Desconto (Cupom ou Desconto da Loja)</h4>
+                    <div className={styles.modeSwitch}>
+                      <button
+                        type="button"
+                        className={`${styles.modeButton} ${
+                          tipoDesconto === 'NENHUM' ? styles.modeButtonActive : ''
+                        }`}
+                        onClick={() => {
+                          setTipoDesconto('NENHUM');
+                          setErroDesconto(null);
+                        }}
+                      >
+                        Sem desconto
+                      </button>
+                      <button
+                        type="button"
+                        className={`${styles.modeButton} ${
+                          tipoDesconto === 'CUPOM' ? styles.modeButtonActive : ''
+                        }`}
+                        onClick={() => {
+                          setTipoDesconto('CUPOM');
+                          setErroDesconto(null);
+                        }}
+                      >
+                        Cupom
+                      </button>
+                      <button
+                        type="button"
+                        className={`${styles.modeButton} ${
+                          tipoDesconto === 'VALOR' ? styles.modeButtonActive : ''
+                        }`}
+                        onClick={() => {
+                          setTipoDesconto('VALOR');
+                          setCupomAplicado(null);
+                          setErroDesconto(null);
+                        }}
+                      >
+                        Desconto R$
+                      </button>
+                      <button
+                        type="button"
+                        className={`${styles.modeButton} ${
+                          tipoDesconto === 'PERCENTUAL' ? styles.modeButtonActive : ''
+                        }`}
+                        onClick={() => {
+                          setTipoDesconto('PERCENTUAL');
+                          setCupomAplicado(null);
+                          setErroDesconto(null);
+                        }}
+                      >
+                        Desconto %
+                      </button>
+                    </div>
+                  </div>
+
+                  {tipoDesconto === 'CUPOM' && (
+                    <div className={styles.discountRow}>
+                      <div className={styles.field}>
+                        <label className={styles.label}>Código do cupom</label>
+                        <input
+                          type="text"
+                          className={styles.input}
+                          placeholder="Ex: BEMVINDO10"
+                          value={codigoCupom}
+                          onChange={(e) => {
+                            setCodigoCupom(e.target.value.toUpperCase());
+                            if (cupomAplicado) setCupomAplicado(null);
+                          }}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        className={styles.secondaryButton}
+                        disabled={aplicandoCupom}
+                        onClick={handleAplicarCupomLoja}
+                      >
+                        {aplicandoCupom ? 'Validando...' : 'Aplicar cupom'}
+                      </button>
+                      {cupomAplicado && (
+                        <button
+                          type="button"
+                          className={styles.removeButton}
+                          onClick={() => {
+                            setCupomAplicado(null);
+                            setCodigoCupom('');
+                          }}
+                        >
+                          Remover
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {(tipoDesconto === 'VALOR' || tipoDesconto === 'PERCENTUAL') && (
+                    <div className={styles.grid2}>
+                      <div className={styles.field}>
+                        <label className={styles.label}>
+                          {tipoDesconto === 'PERCENTUAL'
+                            ? 'Percentual de desconto da loja (%)'
+                            : 'Valor do desconto da loja (R$)'}
+                        </label>
+                        <input
+                          type="text"
+                          className={styles.input}
+                          placeholder={tipoDesconto === 'PERCENTUAL' ? 'Ex: 10' : 'Ex: 15.00'}
+                          value={valorDescontoManual}
+                          onChange={(e) => setValorDescontoManual(e.target.value)}
+                        />
+                      </div>
+                      <div className={styles.field}>
+                        <label className={styles.label}>Desconto calculado</label>
+                        <span
+                          className={styles.helperHint}
+                          style={{ paddingTop: '8px', fontWeight: 700, color: '#22543d' }}
+                        >
+                          -{formatarMoeda(descontoNumerico)} sobre {formatarMoeda(subtotal)}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {cupomAplicado && tipoDesconto === 'CUPOM' && (
+                    <span className={styles.feedbackSuccess}>
+                      Cupom {cupomAplicado.codigo} aplicado: -{formatarMoeda(descontoNumerico)}
+                      {cupomAplicado.descricao ? ` (${cupomAplicado.descricao})` : ''}
+                    </span>
+                  )}
+
+                  {erroDesconto && <div className={styles.errorBox}>{erroDesconto}</div>}
+                </div>
+
                 <div className={styles.grid2}>
                   <div className={styles.field}>
                     <label className={styles.label}>Forma de pagamento</label>
@@ -2349,6 +2578,20 @@ export const VendaBalcaoModal: React.FC<VendaBalcaoModalProps> = ({
                     </span>
                     <span>{formatarMoeda(freteNumerico)}</span>
                   </div>
+                  {descontoNumerico > 0 && (
+                    <div className={styles.summaryRow} style={{ color: '#22543d', fontWeight: 600 }}>
+                      <span>
+                        Desconto{' '}
+                        {tipoDesconto === 'CUPOM' && cupomAplicado
+                          ? `(Cupom ${cupomAplicado.codigo})`
+                          : tipoDesconto === 'PERCENTUAL'
+                          ? '(Loja %)'
+                          : '(Loja R$)'}
+                        :
+                      </span>
+                      <span>-{formatarMoeda(descontoNumerico)}</span>
+                    </div>
+                  )}
                   <div className={styles.summaryTotal}>
                     <span>Total do pedido:</span>
                     <span>{formatarMoeda(totalGeral)}</span>

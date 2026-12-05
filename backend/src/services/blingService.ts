@@ -25,6 +25,10 @@ const BLING_NATUREZA_PJ_ISENTO_ID = process.env.BLING_NATUREZA_PJ_ISENTO_ID
   ? Number(process.env.BLING_NATUREZA_PJ_ISENTO_ID)
   : BLING_NATUREZA_NAO_CONTRIBUINTE_ID;
 
+const BLING_NATUREZA_DEVOLUCAO_ID = process.env.BLING_NATUREZA_DEVOLUCAO_ID
+  ? Number(process.env.BLING_NATUREZA_DEVOLUCAO_ID)
+  : 15111984012;
+
 let refreshPromise: Promise<string> | null = null;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -54,7 +58,7 @@ export function validarPreRequisitosFiscais(pedido: any): string | null {
 
   const statusAptos = ['PAGO', 'ESTORNO_PARCIAL', 'PAGO_APOS_EXPIRACAO'];
   if (!statusAptos.includes(String(pedido.status || ''))) {
-    return `Pedido com status "${pedido.status}" não está apto para emissão de NF-e (exige PAGO ou ESTORNO_PARCIAL com itens restantes).`;
+    return `Pedido com status "${pedido.status}" não está apto para emissão de NF-e (exige PAGO, ESTORNO_PARCIAL ou PAGO_APOS_EXPIRACAO com itens restantes).`;
   }
 
   const documento = limparDocumento(pedido.clienteCpf || '');
@@ -191,6 +195,40 @@ function mapIndicadorIE(indicador?: IndicadorIE | null): number {
   if (indicador === 'CONTRIBUINTE') return 1;
   if (indicador === 'ISENTO') return 2;
   return 9;
+}
+
+function montarContatoBling(pedido: any, end: any) {
+  const documento = limparDocumento(pedido.clienteCpf);
+  const ieLimpa = limparDocumento(pedido.clienteInscricaoEstadual);
+  const isPJ = pedido.tipoFaturamento === 'PJ' || documento.length === 14;
+  const indicadorIE = isPJ ? mapIndicadorIE(pedido.clienteIndicadorIE) : 9;
+  const isPjContribuinte = isPJ && indicadorIE === 1 && Boolean(ieLimpa);
+  const ibgeLimpo = end?.codigoIbge ? limparDocumento(end.codigoIbge) : '';
+
+  const contatoPayload: Record<string, any> = {
+    nome: pedido.clienteNome,
+    tipoPessoa: isPJ ? 'J' : 'F',
+    numeroDocumento: documento,
+    indicadorInscricaoEstadual: isPjContribuinte ? 1 : indicadorIE === 2 ? 2 : 9,
+    email: pedido.clienteEmail,
+    telefone: limparDocumento(pedido.clienteFone),
+    endereco: {
+      endereco: end.rua || end.logradouro,
+      numero: end.numero || 'S/N',
+      complemento: end.complemento || '',
+      bairro: end.bairro,
+      cep: limparDocumento(end.cep),
+      municipio: end.cidade,
+      uf: String(end.estado || end.uf || '').trim().toUpperCase(),
+      ...(ibgeLimpo.length === 7 ? { codigoMunicipio: ibgeLimpo } : {}),
+    },
+  };
+
+  if (isPjContribuinte) {
+    contatoPayload.ie = ieLimpa;
+  }
+
+  return contatoPayload;
 }
 
 export async function trocarCodePorToken(code: string) {
@@ -333,6 +371,34 @@ export async function sincronizarNfeNoPedido(
 }
 
 /**
+ * A API v3 da Bling não possui endpoint de cancelamento automático para NF-e de produto.
+ * Sincroniza o status na Bling caso já tenha sido cancelada manualmente no painel.
+ */
+export async function cancelarNfeNoBling(pedidoId: string, _motivo?: string) {
+  const pedido = await prisma.pedido.findUnique({
+    where: { id: pedidoId },
+  });
+
+  if (!pedido || !pedido.blingNfeId) {
+    return pedido;
+  }
+
+  try {
+    const sincronizado = await sincronizarNfeNoPedido(pedido.id, pedido.blingNfeId);
+    if (sincronizado.nfeStatus === 'CANCELADA') {
+      return sincronizado;
+    }
+  } catch {
+    // Segue para orientar o cancelamento manual no painel da Bling
+  }
+
+  const notaLabel = pedido.nfeNumero ? `#${pedido.nfeNumero}` : `ID ${pedido.blingNfeId}`;
+  throw new Error(
+    `A API da Bling não possui endpoint automático para cancelar NF-e de produtos. Cancele a NF-e ${notaLabel} diretamente na Bling em "Vendas > Notas fiscais de saída" (com justificativa de 15+ caracteres) e depois clique em "Sincronizar" neste pedido.`
+  );
+}
+
+/**
  * Limpa referência de NF-e anterior (ex.: quando cancelada dentro de 24h na Bling)
  * para permitir emitir uma nova NF-e com os itens restantes do pedido.
  */
@@ -353,6 +419,130 @@ export async function resetarNfeParaNovaEmissao(pedidoId: string) {
 
   emitirEventoSocketNotaFiscal(atualizado);
   return atualizado;
+}
+
+/**
+ * Cria e envia uma NF-e de Devolução (Parcial ou Total · Entrada · finalidade 4)
+ * na Bling API v3 referenciando a NF-e original do pedido.
+ */
+export async function gerarNfeDevolucaoNoBling(
+  pedidoId: string,
+  params: {
+    tipo: 'PARCIAL' | 'TOTAL';
+    motivo: string;
+    itens: Array<{
+      itemId: string;
+      produtoId?: string | null;
+      nomeProduto?: string | null;
+      quantidade: number;
+      precoUnitario: number;
+    }>;
+    valorEstornado?: number;
+  }
+) {
+  const pedido = await prisma.pedido.findUnique({
+    where: { id: pedidoId },
+    include: {
+      endereco: true,
+      enderecoFiscal: true,
+      itens: {
+        include: {
+          produto: true,
+          tamanho: true,
+          cor: true,
+        },
+      },
+    },
+  });
+
+  if (!pedido) {
+    throw new Error('Pedido não encontrado para gerar NF-e de devolução na Bling.');
+  }
+
+  const end = pedido.enderecoFiscal || pedido.endereco;
+  if (!end) {
+    throw new Error('Endereço do pedido ausente para gerar NF-e de devolução.');
+  }
+
+  const itensOrigemMap = new Map<string, any>();
+  for (const it of pedido.itens || []) {
+    itensOrigemMap.set(it.id, it);
+  }
+
+  const itensDevolucaoPayload = (params.itens || [])
+    .filter((i) => Number(i.quantidade || 0) > 0)
+    .map((i) => {
+      const origemItem = itensOrigemMap.get(i.itemId);
+      const ncmLimpo = limparDocumento(origemItem?.produto?.ncm);
+      const nomeItem = i.nomeProduto || origemItem?.nomeProduto || 'Produto';
+      const qtdNum = Number(i.quantidade || 0);
+      const valorNum = Number(i.precoUnitario ?? origemItem?.precoUnitario ?? 0);
+
+      return {
+        codigo: String(i.produtoId || origemItem?.produtoId || i.itemId).slice(0, 20),
+        descricao: String(nomeItem).slice(0, 120),
+        unidade: 'UN',
+        quantidade: qtdNum,
+        valor: Number.isFinite(valorNum) ? valorNum : 0,
+        tipo: 'P',
+        origem: Number(origemItem?.produto?.origem ?? 0),
+        classificacaoFiscal: ncmLimpo.length === 8 ? ncmLimpo : '61112000',
+        informacoesAdicionais: `Devolução (${params.tipo.toLowerCase()}) ref. pedido #${
+          pedido.numeroPedido || pedido.id.slice(0, 8)
+        }. Motivo: ${params.motivo}`.slice(0, 250),
+      };
+    });
+
+  if (itensDevolucaoPayload.length === 0) {
+    throw new Error('Nenhum item devolvido informado para gerar a NF-e de devolução.');
+  }
+
+  const token = await getValidBlingToken();
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+
+  const contatoPayload = montarContatoBling(pedido, end);
+  const refPedido = pedido.numeroPedido || pedido.id.slice(0, 8);
+
+  const nfeDevolucaoPayload: Record<string, any> = {
+    tipo: 0,
+    finalidade: 4,
+    numeroPedidoLoja: `${refPedido}-DEV-${params.tipo === 'TOTAL' ? 'TOT' : 'PARC'}`,
+    dataOperacao: new Date().toISOString().replace('T', ' ').slice(0, 19),
+    ...(BLING_NATUREZA_DEVOLUCAO_ID
+      ? { naturezaOperacao: { id: BLING_NATUREZA_DEVOLUCAO_ID } }
+      : {}),
+    contato: contatoPayload,
+    itens: itensDevolucaoPayload,
+    ...(pedido.chaveAcessoNfe
+      ? {
+          notasReferenciadas: [{ chaveAcesso: String(pedido.chaveAcessoNfe).trim() }],
+        }
+      : {}),
+    observacoes: `Devolução ${params.tipo === 'TOTAL' ? 'total' : 'parcial'} do pedido #${refPedido}${
+      pedido.nfeNumero ? ` (NF-e #${pedido.nfeNumero})` : ''
+    }. Motivo: ${params.motivo}`.slice(0, 300),
+  };
+
+  const createRes = await executarComRetryBling(() =>
+    axios.post(`${BLING_API_URL}/nfe`, nfeDevolucaoPayload, { headers })
+  );
+
+  const devolucaoId = createRes.data?.data?.id;
+  if (devolucaoId) {
+    await sleep(400);
+    await executarComRetryBling(() =>
+      axios.post(`${BLING_API_URL}/nfe/${devolucaoId}/enviar`, {}, { headers })
+    );
+  }
+
+  return {
+    devolucaoId: devolucaoId ? String(devolucaoId) : null,
+    tipo: params.tipo,
+  };
 }
 
 export async function enfileirarNfeDoPedido(pedidoId: string) {
@@ -385,7 +575,6 @@ export async function enfileirarNfeDoPedido(pedidoId: string) {
     return { jaEmitida: false, enfileirada: false, pedido };
   }
 
-  // Se a nota anterior foi cancelada na Bling, zera blingNfeId para gerar uma nova NF-e
   const limparIdAntigo = pedido.nfeStatus === 'CANCELADA';
 
   const atualizado = await prisma.pedido.update({
@@ -515,30 +704,9 @@ export async function emitirNfeDoPedido(pedidoId: string) {
       naturezaOperacaoId = BLING_NATUREZA_PJ_ISENTO_ID;
     }
 
-    const ibgeLimpo = end.codigoIbge ? limparDocumento(end.codigoIbge) : '';
+    const contatoPayload = montarContatoBling(pedido, end);
 
-    const contatoPayload: Record<string, any> = {
-      nome: pedido.clienteNome,
-      tipoPessoa: isPJ ? 'J' : 'F',
-      numeroDocumento: documento,
-      indicadorInscricaoEstadual: isPjContribuinte ? 1 : indicadorIE === 2 ? 2 : 9,
-      email: pedido.clienteEmail,
-      telefone: limparDocumento(pedido.clienteFone),
-      endereco: {
-        endereco: end.rua,
-        numero: end.numero || 'S/N',
-        complemento: end.complemento || '',
-        bairro: end.bairro,
-        cep: limparDocumento(end.cep),
-        municipio: end.cidade,
-        uf: String(end.estado || '').trim().toUpperCase(),
-        ...(ibgeLimpo.length === 7 ? { codigoMunicipio: ibgeLimpo } : {}),
-      },
-    };
-
-    if (isPjContribuinte) {
-      contatoPayload.ie = ieLimpa;
-    }
+    let somaItens = 0;
 
     const itensPayload = pedido.itens.map((item) => {
       const partesVariacao: string[] = [];
@@ -551,13 +719,16 @@ export async function emitirNfeDoPedido(pedidoId: string) {
         : item.nomeProduto;
 
       const ncmItem = limparDocumento((item.produto as any)?.ncm);
+      const qtdItem = Number(item.quantidade);
+      const precoItem = Number(item.precoUnitario);
+      somaItens += qtdItem * precoItem;
 
       return {
         codigo: item.produtoId.slice(0, 20),
         descricao: descricaoItem.slice(0, 120),
         unidade: 'UN',
-        quantidade: Number(item.quantidade),
-        valor: Number(item.precoUnitario),
+        quantidade: qtdItem,
+        valor: precoItem,
         tipo: 'P',
         origem: Number((item.produto as any)?.origem ?? 0),
         classificacaoFiscal: ncmItem.length === 8 ? ncmItem : '61112000',
@@ -565,17 +736,16 @@ export async function emitirNfeDoPedido(pedidoId: string) {
       };
     });
 
-    const subtotalNum = Number(pedido.subtotal || 0);
     const freteNum = Number(pedido.valorFrete || 0);
     const totalNum = Number(pedido.valorTotal || 0);
     const descontoCalculado = Math.max(
       0,
-      Number((subtotalNum + freteNum - totalNum).toFixed(2))
+      Number((somaItens + freteNum - totalNum).toFixed(2))
     );
 
     const nfePayload = {
       tipo: 1,
-      numeroPedidoLoja: String(pedido.numeroPedido),
+      numeroPedidoLoja: String(pedido.numeroPedido || pedido.id.slice(0, 8)),
       dataOperacao: new Date().toISOString().replace('T', ' ').slice(0, 19),
       finalidade: 1,
       ...(naturezaOperacaoId

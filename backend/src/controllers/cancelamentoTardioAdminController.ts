@@ -11,6 +11,15 @@ export type MotivoEstoquePosVenda =
   | 'Devolução de Clientes'
   | 'Estorno ou Cancelamento de Pedido';
 
+export type AcaoFiscalBlingTipo =
+  | 'CANCELAR_NFE_TOTAL'
+  | 'CANCELAR_NFE_24H'
+  | 'CANCELAR_E_REEMITIR_NFE'
+  | 'EMITIR_NOVA_NFE'
+  | 'NFE_DEVOLUCAO_PARCIAL'
+  | 'NFE_DEVOLUCAO_TOTAL'
+  | 'NENHUMA';
+
 export interface ItemOperacaoInput {
   itemId: string;
   quantidadeOperacao: number; // 0 até item.quantidade
@@ -26,13 +35,11 @@ export interface ProcessarPosVendaBody {
   incluirFreteNoEstorno?: boolean;
   valorEstornoManual?: number;
   estornarNoMercadoPago?: boolean;
-  acaoFiscalBling?:
-    | 'CANCELAR_NFE_24H'
-    | 'EMITIR_NOVA_NFE'
-    | 'NFE_DEVOLUCAO_PARCIAL'
-    | 'NFE_DEVOLUCAO_TOTAL'
-    | 'NENHUMA';
+  acaoFiscalBling?: AcaoFiscalBlingTipo;
+  executarAcaoFiscalBling?: boolean;
 }
+
+const VALOR_MINIMO_ESTORNO_MP = 0.01;
 
 function obterMpAccessToken(): string {
   const token = String(process.env.MERCADOPAGO_ACCESS_TOKEN || '').trim();
@@ -57,11 +64,29 @@ function roundMoney(value: number): number {
   return Number(Number(value || 0).toFixed(2));
 }
 
+function normalizarPedidoRetorno(pedido: any) {
+  const freteNum = roundMoney(Number(pedido?.valorFrete ?? pedido?.freteValor ?? 0));
+  const totalNum = roundMoney(Number(pedido?.valorTotal ?? pedido?.total ?? 0));
+  const subtotalNum = roundMoney(Number(pedido?.subtotal ?? Math.max(0, totalNum - freteNum)));
+
+  return {
+    ...pedido,
+    subtotal: subtotalNum,
+    valorFrete: freteNum,
+    freteValor: freteNum,
+    valorTotal: totalNum,
+    total: totalNum,
+    ...formatarPedidoFiscal(pedido),
+  };
+}
+
 function calcularTotalJaEstornadoNoHistorico(historicoStatus: any[] = []): number {
   let totalEstornado = 0;
   for (const h of historicoStatus) {
     const obs = String(h?.observacao || '');
-    const matches = obs.match(/Estorno(?:\s+parcial|\s+total)?\s+de\s+R\$\s*([\d.,]+)/gi);
+    const matches = obs.match(
+      /(?:Estorno(?:\s+parcial|\s+total)?(?:\s+realizado\s+pelo\s+admin\s+no\s+Mercado\s+Pago)?|estorno\s+(?:parcial|total)\s+no\s+Mercado\s+Pago)[^\dR$]*R\$\s*([\d.,]+)/gi
+    );
     if (matches) {
       for (const m of matches) {
         const numStr = m
@@ -153,6 +178,7 @@ async function estornarNoMercadoPago(mpPaymentId: string, valorEstorno?: number)
     `https://api.mercadopago.com/v1/payments/${encodeURIComponent(mpPaymentId)}/refunds`,
     bodyPayload,
     {
+      timeout: 15000,
       headers: {
         Authorization: `Bearer ${mpAccessToken}`,
         'Content-Type': 'application/json',
@@ -169,12 +195,74 @@ async function consultarPagamentoNoMercadoPago(mpPaymentId: string) {
   const resp = await axios.get(
     `https://api.mercadopago.com/v1/payments/${encodeURIComponent(mpPaymentId)}`,
     {
+      timeout: 15000,
       headers: {
         Authorization: `Bearer ${mpAccessToken}`,
       },
     }
   );
   return resp.data;
+}
+
+async function registrarOrientacaoFiscalBling(params: {
+  acaoFiscal: AcaoFiscalBlingTipo;
+  executarAutomatico?: boolean;
+  pedidoId: string;
+}): Promise<{
+  executado: boolean;
+  sucesso: boolean;
+  detalhe: string;
+}> {
+  const { acaoFiscal, executarAutomatico, pedidoId } = params;
+
+  if (!acaoFiscal || acaoFiscal === 'NENHUMA') {
+    return { executado: false, sucesso: true, detalhe: 'Sem ação fiscal registrada.' };
+  }
+
+  // Emissão automática de nova NF-e via API só quando explicitamente solicitada
+  if (acaoFiscal === 'EMITIR_NOVA_NFE' && executarAutomatico) {
+    try {
+      await enfileirarNfeDoPedido(pedidoId);
+      return {
+        executado: true,
+        sucesso: true,
+        detalhe: 'Nova NF-e enfileirada na Bling com os itens restantes.',
+      };
+    } catch (err: any) {
+      const msgErr =
+        err?.response?.data?.error?.description ||
+        err?.response?.data?.message ||
+        err?.message ||
+        'Falha ao enfileirar nova NF-e na Bling.';
+      return {
+        executado: true,
+        sucesso: false,
+        detalhe: `Bling informou: ${msgErr}.`,
+      };
+    }
+  }
+
+  const mapaDetalhe: Record<AcaoFiscalBlingTipo, string> = {
+    NENHUMA: 'Sem ação fiscal registrada.',
+    CANCELAR_NFE_TOTAL:
+      'Cancelamento de NF-e registrado: execute o cancelamento na Bling (até 24h / sem circulação) e marque como cancelada no sistema.',
+    CANCELAR_NFE_24H:
+      'Cancelamento de NF-e (até 24h) registrado: execute na Bling e marque como cancelada no sistema.',
+    CANCELAR_E_REEMITIR_NFE:
+      'Cancelamento parcial antes do envio registrado: cancele a NF-e original na Bling, confirme a operação e enfileire a nova NF-e com os itens restantes.',
+    EMITIR_NOVA_NFE:
+      'Emissão de nova NF-e disponível para enfileirar após ajuste dos itens restantes.',
+    NFE_DEVOLUCAO_PARCIAL:
+      'Devolução parcial registrada: emita a NF-e de devolução parcial na Bling usando a natureza de devolução.',
+    NFE_DEVOLUCAO_TOTAL:
+      'Devolução total registrada: emita a NF-e de devolução total na Bling usando a natureza de devolução.',
+  };
+
+  return {
+    executado: true,
+    sucesso: true,
+    detalhe: mapaDetalhe[acaoFiscal] || 'Ação fiscal registrada.',
+  };
 }
 
 async function buscarSaldoVariacao(
@@ -243,23 +331,26 @@ async function montarChecagemEstoquePedido(pedido: any) {
 }
 
 function emitirAtualizacaoPedidoSocket(pedidoAtualizado: any) {
-  const io = getIO();
-  if (!io) return;
+  try {
+    const io = getIO();
+    if (!io) return;
 
-  const payload = {
-    pedidoId: pedidoAtualizado.id,
-    id: pedidoAtualizado.id,
-    status: pedidoAtualizado.status,
-    pedido: {
-      ...pedidoAtualizado,
-      ...formatarPedidoFiscal(pedidoAtualizado),
-    },
-  };
+    const pedidoFormatado = normalizarPedidoRetorno(pedidoAtualizado);
 
-  if (pedidoAtualizado.userId) {
-    io.to(`usuario_${pedidoAtualizado.userId}`).emit('pedidoAtualizado', payload);
+    const payload = {
+      pedidoId: pedidoAtualizado.id,
+      id: pedidoAtualizado.id,
+      status: pedidoAtualizado.status,
+      pedido: pedidoFormatado,
+    };
+
+    if (pedidoAtualizado.userId) {
+      io.to(`usuario_${pedidoAtualizado.userId}`).emit('pedidoAtualizado', payload);
+    }
+    io.emit('pedidoAtualizado', payload);
+  } catch (err) {
+    console.warn('[Socket] Falha ao emitir atualização do pedido:', err);
   }
-  io.emit('pedidoAtualizado', payload);
 }
 
 function verificarEstoqueJaFoiLiberadoPorExpiracao(historicoStatus: any[] = []): boolean {
@@ -334,7 +425,7 @@ export const cancelamentoTardioAdminController = {
       const operacaoTotalItens =
         totalUnidadesOriginais > 0 && totalUnidadesOperacao === totalUnidadesOriginais;
       const fretePedido = roundMoney(Number(pedido.valorFrete || 0));
-      const valorOriginalPedido = roundMoney(Number(pedido.valorTotal || 0));
+      const valorAtualPedido = roundMoney(Number(pedido.valorTotal || 0));
 
       const incluirFrete =
         incluirFreteNoEstorno !== undefined
@@ -345,7 +436,7 @@ export const cancelamentoTardioAdminController = {
       const valorSugeridoEstornoBruto = roundMoney(subtotalOperacao + valorFreteEstorno);
 
       const jaEstornado = calcularTotalJaEstornadoNoHistorico(pedido.historicoStatus);
-      const saldoMaximoEstornavel = Math.max(0, roundMoney(valorOriginalPedido - jaEstornado));
+      const saldoMaximoEstornavel = Math.max(0, valorAtualPedido);
       const valorSugeridoEstorno = Math.min(saldoMaximoEstornavel, valorSugeridoEstornoBruto);
       const novoValorPedido = Math.max(
         0,
@@ -355,7 +446,7 @@ export const cancelamentoTardioAdminController = {
       return res.status(200).json({
         fluxo,
         operacaoTotalItens,
-        valorOriginalPedido,
+        valorOriginalPedido: valorAtualPedido,
         jaEstornado,
         saldoMaximoEstornavel,
         subtotalOperacao,
@@ -477,9 +568,8 @@ export const cancelamentoTardioAdminController = {
 
       const operacaoTotalItens = totalUnidadesOperacao === totalUnidadesOriginais;
       const fretePedido = roundMoney(Number(pedido.valorFrete || 0));
-      const valorOriginalPedido = roundMoney(Number(pedido.valorTotal || 0));
-      const jaEstornado = calcularTotalJaEstornadoNoHistorico(pedido.historicoStatus);
-      const saldoMaximoEstornavel = Math.max(0, roundMoney(valorOriginalPedido - jaEstornado));
+      const valorAtualPedido = roundMoney(Number(pedido.valorTotal || 0));
+      const saldoMaximoEstornavel = Math.max(0, valorAtualPedido);
 
       const incluirFrete =
         body.incluirFreteNoEstorno !== undefined
@@ -496,38 +586,98 @@ export const cancelamentoTardioAdminController = {
           ? roundMoney(Number(body.valorEstornoManual))
           : valorSugeridoEstorno;
 
-      if (valorEstornoSolicitado < 0 || valorEstornoSolicitado > saldoMaximoEstornavel) {
+      if (Number.isNaN(valorEstornoSolicitado) || valorEstornoSolicitado < 0) {
+        return res.status(400).json({ message: 'Valor de estorno inválido.' });
+      }
+
+      if (valorEstornoSolicitado > saldoMaximoEstornavel) {
         return res.status(400).json({
-          message: `Valor de estorno inválido (R$ ${valorEstornoSolicitado.toFixed(
+          message: `Valor de estorno (R$ ${valorEstornoSolicitado.toFixed(
             2
-          )}). Saldo máximo disponível para estorno: R$ ${saldoMaximoEstornavel.toFixed(2)}.`,
+          )}) maior que o saldo disponível para estorno (R$ ${saldoMaximoEstornavel.toFixed(2)}).`,
         });
       }
 
-      const deveEstornarMp =
-        body.estornarNoMercadoPago !== false &&
-        valorEstornoSolicitado > 0 &&
-        Boolean(pedido.mpPaymentId);
-
+      const querEstornarMp = body.estornarNoMercadoPago === true;
       let refundData: any = null;
-      if (deveEstornarMp && pedido.mpPaymentId) {
+      let jaEstornadoNoMp = false;
+
+      if (querEstornarMp) {
+        if (!pedido.mpPaymentId) {
+          return res.status(400).json({
+            message: 'Este pedido não possui pagamento vinculado no Mercado Pago para estorno.',
+          });
+        }
+
+        if (valorEstornoSolicitado < VALOR_MINIMO_ESTORNO_MP) {
+          return res.status(400).json({
+            message:
+              'Informe um valor de estorno maior que R$ 0,00 ou desmarque o estorno automático no Mercado Pago.',
+          });
+        }
+
         try {
+          const infoMp = await consultarPagamentoNoMercadoPago(String(pedido.mpPaymentId));
+          const statusMp = String(infoMp?.status || '').toLowerCase();
+          const valorTransacaoMp = roundMoney(Number(infoMp?.transaction_amount || 0));
+          const jaReembolsadoMp = roundMoney(Number(infoMp?.transaction_amount_refunded || 0));
+          const saldoDisponivelMp = Math.max(0, roundMoney(valorTransacaoMp - jaReembolsadoMp));
+
+          if (statusMp === 'refunded' || (valorTransacaoMp > 0 && saldoDisponivelMp <= 0)) {
+            jaEstornadoNoMp = true;
+            return res.status(400).json({
+              message:
+                'Este pagamento no Mercado Pago já foi estornado integralmente e não permite novo reembolso. Desmarque o estorno automático no Mercado Pago para concluir apenas o registro no painel.',
+            });
+          }
+
+          if (valorEstornoSolicitado > saldoDisponivelMp) {
+            return res.status(400).json({
+              message: `O valor solicitado (R$ ${valorEstornoSolicitado.toFixed(
+                2
+              )}) ultrapassa o saldo ainda estornável no Mercado Pago (R$ ${saldoDisponivelMp.toFixed(
+                2
+              )}).`,
+            });
+          }
+
           refundData = await estornarNoMercadoPago(
             String(pedido.mpPaymentId),
             valorEstornoSolicitado
           );
         } catch (mpErr: any) {
-          const detalheMp =
+          const detalheRaw = String(
             mpErr?.response?.data?.message ||
-            mpErr?.response?.data?.cause?.[0]?.description ||
-            mpErr?.message ||
-            'Falha ao estornar no Mercado Pago.';
-          return res.status(502).json({
-            message: `Erro ao estornar no Mercado Pago: ${detalheMp}`,
+              mpErr?.response?.data?.cause?.[0]?.description ||
+              mpErr?.message ||
+              ''
+          );
+
+          const pareceJaEstornado =
+            detalheRaw.toLowerCase().includes('refund') ||
+            detalheRaw.toLowerCase().includes('reverted') ||
+            detalheRaw.toLowerCase().includes('already') ||
+            detalheRaw.toLowerCase().includes('transaction intent') ||
+            jaEstornadoNoMp;
+
+          if (pareceJaEstornado) {
+            return res.status(400).json({
+              message:
+                'O reembolso deste pagamento já consta como realizado/revertido no Mercado Pago e não pode ser feito novamente. Desmarque o estorno automático no Mercado Pago para registrar apenas a operação no painel.',
+              detalhes: mpErr?.response?.data || null,
+            });
+          }
+
+          return res.status(400).json({
+            message: `Mercado Pago recusou o estorno: ${
+              detalheRaw || 'Falha ao processar reembolso.'
+            }`,
             detalhes: mpErr?.response?.data || null,
           });
         }
       }
+
+      const deveEstornarMp = querEstornarMp && Boolean(pedido.mpPaymentId);
 
       const valorEstornadoEfetivo =
         refundData?.amount !== undefined
@@ -548,7 +698,7 @@ export const cancelamentoTardioAdminController = {
 
       if (operacaoTotalItens && fluxo === 'CANCELAMENTO_ANTES_ENVIO') {
         novoStatusPedido = 'CANCELADO';
-      } else if (valorEstornadoEfetivo > 0 || valorEstornoSolicitado > 0) {
+      } else if (valorEstornadoEfetivo > 0) {
         novoStatusPedido =
           operacaoTotalItens && fluxo === 'DEVOLUCAO_POS_ENVIO'
             ? 'CANCELADO'
@@ -674,7 +824,7 @@ export const cancelamentoTardioAdminController = {
             historicoStatus: {
               create: {
                 status: novoStatusPedido as any,
-                observacao: partesObs.join(' | '),
+                observacao: partesObs.join(' | ').slice(0, 190),
               },
             },
           },
@@ -707,17 +857,25 @@ export const cancelamentoTardioAdminController = {
         return atualizado;
       });
 
+      const resultadoBling = await registrarOrientacaoFiscalBling({
+        acaoFiscal: body.acaoFiscalBling || 'NENHUMA',
+        executarAutomatico: Boolean(body.executarAcaoFiscalBling),
+        pedidoId: pedidoAtualizado.id,
+      });
+
       emitirAtualizacaoPedidoSocket(pedidoAtualizado);
 
+      const pedidoFormatado = normalizarPedidoRetorno(pedidoAtualizado);
+
       return res.status(200).json({
-        message: 'Operação pós-venda processada com sucesso!',
+        message: resultadoBling.executado
+          ? `Operação pós-venda processada! ${resultadoBling.detalhe}`
+          : 'Operação pós-venda processada com sucesso!',
         valorEstornado: valorEstornadoEfetivo,
         novoValorPedido: novoValorTotalPedido,
         refund: refundData,
-        pedido: {
-          ...pedidoAtualizado,
-          ...formatarPedidoFiscal(pedidoAtualizado),
-        },
+        fiscalBling: resultadoBling,
+        pedido: pedidoFormatado,
       });
     } catch (error: any) {
       console.error('Erro ao processar operação pós-venda:', error);
@@ -736,6 +894,7 @@ export const cancelamentoTardioAdminController = {
         valorEstorno?: number;
         tipoEstorno?: 'TOTAL' | 'PARCIAL';
         devolverEstoque?: boolean;
+        cancelarNfeBling?: boolean;
       };
 
       const motivoLimpo = String(motivo || '').trim();
@@ -810,7 +969,7 @@ export const cancelamentoTardioAdminController = {
             mpErr?.response?.data?.cause?.[0]?.description ||
             mpErr?.message ||
             'Falha ao solicitar estorno no Mercado Pago.';
-          return res.status(502).json({
+          return res.status(400).json({
             message: `Não foi possível concluir o estorno no Mercado Pago: ${detalheMp}`,
             detalhes: mpErr?.response?.data || null,
           });
@@ -891,7 +1050,7 @@ export const cancelamentoTardioAdminController = {
             historicoStatus: {
               create: {
                 status: novoStatusPedido,
-                observacao: obsHistorico,
+                observacao: obsHistorico.slice(0, 190),
               },
             },
           },
@@ -928,6 +1087,8 @@ export const cancelamentoTardioAdminController = {
 
       emitirAtualizacaoPedidoSocket(pedidoAtualizado);
 
+      const pedidoFormatado = normalizarPedidoRetorno(pedidoAtualizado);
+
       return res.status(200).json({
         message: ehEstornoParcial
           ? `Estorno parcial de R$ ${valorEstornadoFinal.toFixed(
@@ -937,10 +1098,7 @@ export const cancelamentoTardioAdminController = {
             ? 'Pedido cancelado e estorno total processado no Mercado Pago com sucesso!'
             : 'Pedido cancelado com sucesso!',
         refund: refundData,
-        pedido: {
-          ...pedidoAtualizado,
-          ...formatarPedidoFiscal(pedidoAtualizado),
-        },
+        pedido: pedidoFormatado,
       });
     } catch (error: any) {
       console.error('Erro ao cancelar/estornar pedido:', error);
@@ -985,7 +1143,7 @@ export const cancelamentoTardioAdminController = {
         error?.response?.data?.message ||
         error?.message ||
         'Erro ao consultar pagamento no Mercado Pago.';
-      return res.status(502).json({ message: detalheMp });
+      return res.status(400).json({ message: detalheMp });
     }
   },
 
@@ -1129,12 +1287,11 @@ export const cancelamentoTardioAdminController = {
       await enfileirarNfeDoPedido(pedidoLiberado.id);
       emitirAtualizacaoPedidoSocket(pedidoLiberado);
 
+      const pedidoFormatado = normalizarPedidoRetorno(pedidoLiberado);
+
       return res.status(200).json({
         message: 'Estoque reservado, pedido marcado como PAGO e NF-e enfileirada para envio!',
-        pedido: {
-          ...pedidoLiberado,
-          ...formatarPedidoFiscal(pedidoLiberado),
-        },
+        pedido: pedidoFormatado,
       });
     } catch (error: any) {
       const msg = String(error?.message || '');
@@ -1242,7 +1399,7 @@ export const cancelamentoTardioAdminController = {
             mpErr?.response?.data?.message ||
             mpErr?.message ||
             'Erro ao estornar diferença no Mercado Pago.';
-          return res.status(502).json({
+          return res.status(400).json({
             message: `Falha no estorno parcial no Mercado Pago: ${detalheMp}`,
           });
         }
@@ -1308,7 +1465,7 @@ export const cancelamentoTardioAdminController = {
                   valorEstornoFinal > 0
                     ? ` | Estorno parcial de R$ ${valorEstornoFinal.toFixed(2)} no Mercado Pago`
                     : ''
-                }.${motivo ? ` Obs: ${String(motivo).trim()}` : ''}`,
+                }.${motivo ? ` Obs: ${String(motivo).trim()}` : ''}`.slice(0, 190),
               },
             },
           },
@@ -1340,6 +1497,8 @@ export const cancelamentoTardioAdminController = {
       await enfileirarNfeDoPedido(pedidoAjustado.id);
       emitirAtualizacaoPedidoSocket(pedidoAjustado);
 
+      const pedidoFormatado = normalizarPedidoRetorno(pedidoAjustado);
+
       return res.status(200).json({
         message:
           valorEstornoFinal > 0
@@ -1349,10 +1508,7 @@ export const cancelamentoTardioAdminController = {
             : 'Pedido atualizado para PAGO e NF-e enfileirada!',
         diferencaEstorno: valorEstornoFinal,
         refund: refundData,
-        pedido: {
-          ...pedidoAjustado,
-          ...formatarPedidoFiscal(pedidoAjustado),
-        },
+        pedido: pedidoFormatado,
       });
     } catch (error: any) {
       const msg = String(error?.message || '');

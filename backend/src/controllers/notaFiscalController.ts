@@ -6,7 +6,7 @@ import {
   enfileirarNfeDoPedido,
   enfileirarNfeEmLote,
   sincronizarNfeNoPedido,
-  resetarNfeParaNovaEmissao
+  resetarNfeParaNovaEmissao,
 } from '../services/blingService';
 
 // 🔧 Função auxiliar para padronizar dados fiscais e serializar BigInt com segurança
@@ -33,7 +33,8 @@ function extrairAdminId(req: Request): number | null {
     (req as any).admin?.id ||
     (req as any).admin?.adminId ||
     (req as any).user?.id ||
-    (req as any).user?.adminId;
+    (req as any).user?.adminId ||
+    (req as any).userId;
   const parsed = rawAdminId ? Number(rawAdminId) : null;
   return parsed && !Number.isNaN(parsed) ? parsed : null;
 }
@@ -216,11 +217,14 @@ export const notaFiscalController = {
 
       const fiscal = emitirEventoNotaFiscal(req, pedidoFinal);
       return res.status(200).json(fiscal);
-    } catch (error) {
-      console.error('Erro ao consultar NF-e do pedido:', error);
-      return res
-        .status(500)
-        .json({ message: 'Erro interno ao consultar dados da NF-e.' });
+    } catch (error: any) {
+      console.error(
+        'Erro ao consultar NF-e do pedido:',
+        error?.response?.data || error?.message || error
+      );
+      return res.status(500).json({
+        message: error?.message || 'Erro interno ao consultar dados da NF-e.',
+      });
     }
   },
 
@@ -319,6 +323,66 @@ export const notaFiscalController = {
       console.error('Erro ao resetar NF-e para nova emissão:', error);
       return res.status(500).json({
         message: error?.message || 'Erro interno ao preparar nova emissão de NF-e.',
+      });
+    }
+  },
+
+  async marcarCanceladaManual(req: Request, res: Response) {
+    try {
+      const pedidoId = Array.isArray(req.params.pedidoId)
+        ? req.params.pedidoId[0]
+        : String(req.params.pedidoId);
+
+      const adminId = extrairAdminId(req);
+
+      if (!pedidoId) {
+        return res
+          .status(400)
+          .json({ message: 'ID do pedido não informado.' });
+      }
+
+      const pedidoExistente = await prisma.pedido.findUnique({
+        where: { id: pedidoId },
+      });
+
+      if (!pedidoExistente) {
+        return res.status(404).json({ message: 'Pedido não encontrado.' });
+      }
+
+      const pedidoAtualizado = await prisma.pedido.update({
+        where: { id: pedidoId },
+        data: {
+          nfeStatus: 'CANCELADA',
+          chaveAcessoNfe: null,
+          nfeLinkDanfe: null,
+          nfeLinkXml: null,
+          nfeErroMensagem: null,
+        },
+      });
+
+      if (adminId) {
+        await prisma.logAtividade.create({
+          data: {
+            adminId,
+            acao: `Marcou NF-e ${
+              pedidoAtualizado.nfeNumero
+                ? `#${pedidoAtualizado.nfeNumero}`
+                : pedidoAtualizado.id.slice(0, 8)
+            } como CANCELADA manualmente após cancelamento na Bling`,
+          },
+        });
+      }
+
+      const fiscal = emitirEventoNotaFiscal(req, pedidoAtualizado);
+
+      return res.status(200).json({
+        message: 'NF-e marcada como CANCELADA no sistema com sucesso!',
+        fiscal,
+      });
+    } catch (error: any) {
+      console.error('Erro ao marcar NF-e como cancelada manualmente:', error);
+      return res.status(500).json({
+        message: error?.message || 'Erro interno ao atualizar status da NF-e.',
       });
     }
   },

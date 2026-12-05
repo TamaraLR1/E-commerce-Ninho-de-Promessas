@@ -25,7 +25,8 @@ function extrairAdminId(req) {
     const rawAdminId = req.admin?.id ||
         req.admin?.adminId ||
         req.user?.id ||
-        req.user?.adminId;
+        req.user?.adminId ||
+        req.userId;
     const parsed = rawAdminId ? Number(rawAdminId) : null;
     return parsed && !Number.isNaN(parsed) ? parsed : null;
 }
@@ -177,10 +178,10 @@ exports.notaFiscalController = {
             return res.status(200).json(fiscal);
         }
         catch (error) {
-            console.error('Erro ao consultar NF-e do pedido:', error);
-            return res
-                .status(500)
-                .json({ message: 'Erro interno ao consultar dados da NF-e.' });
+            console.error('Erro ao consultar NF-e do pedido:', error?.response?.data || error?.message || error);
+            return res.status(500).json({
+                message: error?.message || 'Erro interno ao consultar dados da NF-e.',
+            });
         }
     },
     async baixarDanfe(req, res) {
@@ -267,6 +268,56 @@ exports.notaFiscalController = {
             console.error('Erro ao resetar NF-e para nova emissão:', error);
             return res.status(500).json({
                 message: error?.message || 'Erro interno ao preparar nova emissão de NF-e.',
+            });
+        }
+    },
+    async marcarCanceladaManual(req, res) {
+        try {
+            const pedidoId = Array.isArray(req.params.pedidoId)
+                ? req.params.pedidoId[0]
+                : String(req.params.pedidoId);
+            const adminId = extrairAdminId(req);
+            if (!pedidoId) {
+                return res
+                    .status(400)
+                    .json({ message: 'ID do pedido não informado.' });
+            }
+            const pedidoExistente = await prisma_1.prisma.pedido.findUnique({
+                where: { id: pedidoId },
+            });
+            if (!pedidoExistente) {
+                return res.status(404).json({ message: 'Pedido não encontrado.' });
+            }
+            const pedidoAtualizado = await prisma_1.prisma.pedido.update({
+                where: { id: pedidoId },
+                data: {
+                    nfeStatus: 'CANCELADA',
+                    chaveAcessoNfe: null,
+                    nfeLinkDanfe: null,
+                    nfeLinkXml: null,
+                    nfeErroMensagem: null,
+                },
+            });
+            if (adminId) {
+                await prisma_1.prisma.logAtividade.create({
+                    data: {
+                        adminId,
+                        acao: `Marcou NF-e ${pedidoAtualizado.nfeNumero
+                            ? `#${pedidoAtualizado.nfeNumero}`
+                            : pedidoAtualizado.id.slice(0, 8)} como CANCELADA manualmente após cancelamento na Bling`,
+                    },
+                });
+            }
+            const fiscal = emitirEventoNotaFiscal(req, pedidoAtualizado);
+            return res.status(200).json({
+                message: 'NF-e marcada como CANCELADA no sistema com sucesso!',
+                fiscal,
+            });
+        }
+        catch (error) {
+            console.error('Erro ao marcar NF-e como cancelada manualmente:', error);
+            return res.status(500).json({
+                message: error?.message || 'Erro interno ao atualizar status da NF-e.',
             });
         }
     },

@@ -59,6 +59,18 @@ const OPCOES_NCM: Array<{ codigo: string; descricao: string; quandoUsar: string 
   },
 ];
 
+function extrairTextoSeguro(val: unknown, fallback = ''): string {
+  if (val === null || val === undefined) return fallback;
+  if (typeof val === 'string' || typeof val === 'number') return String(val);
+  if (typeof val === 'object') {
+    const obj = val as Record<string, any>;
+    if (typeof obj.nome === 'string') return obj.nome;
+    if (typeof obj.slug === 'string') return obj.slug;
+    if (typeof obj.id === 'string' || typeof obj.id === 'number') return String(obj.id);
+  }
+  return fallback;
+}
+
 interface ProductMaster {
   id: string;
   name: string;
@@ -146,9 +158,9 @@ interface ItemPedido {
   tamanhoId?: string;
   nomeProduto?: string;
   produtoNome?: string;
-  corNome?: string;
-  tamanho?: string;
-  tamanhoNome?: string;
+  corNome?: string | { nome?: string; slug?: string; id?: string | number } | null;
+  tamanho?: string | { nome?: string; slug?: string; id?: string | number } | null;
+  tamanhoNome?: string | { nome?: string; slug?: string; id?: string | number } | null;
   quantidade: number;
   precoUnitario: number;
   imagemUrl?: string;
@@ -219,6 +231,8 @@ interface Pedido {
   nfeLinkXml?: string | null;
   nfeErroMensagem?: string | null;
   temNfeAutorizada?: boolean;
+  nfeDataAutorizacao?: string | null;
+  dataEmissaoNfe?: string | null;
 
   enderecoEntrega?: EnderecoEntrega;
   endereco?: EnderecoEntrega;
@@ -330,6 +344,35 @@ async function adminFetch(input: RequestInfo | URL, init?: RequestInit): Promise
   return response;
 }
 
+function mesclarPedidoSemPerderNfe(anterior: Pedido | null | undefined, recebido: any): Pedido {
+  const temNfeNovaNoRecebido = Boolean(
+    recebido?.nfeStatus || recebido?.nfeNumero || recebido?.chaveAcessoNfe || recebido?.blingNfeId
+  );
+
+  return {
+    ...(anterior || {}),
+    ...recebido,
+    nfeStatus: temNfeNovaNoRecebido
+      ? recebido.nfeStatus
+      : (anterior?.nfeStatus ?? recebido?.nfeStatus ?? null),
+    nfeNumero: temNfeNovaNoRecebido
+      ? recebido.nfeNumero
+      : (anterior?.nfeNumero ?? recebido?.nfeNumero ?? null),
+    chaveAcessoNfe: temNfeNovaNoRecebido
+      ? recebido.chaveAcessoNfe
+      : (anterior?.chaveAcessoNfe ?? recebido?.chaveAcessoNfe ?? null),
+    blingNfeId: temNfeNovaNoRecebido
+      ? recebido.blingNfeId
+      : (anterior?.blingNfeId ?? recebido?.blingNfeId ?? null),
+    nfeLinkDanfe: temNfeNovaNoRecebido
+      ? recebido.nfeLinkDanfe
+      : (anterior?.nfeLinkDanfe ?? recebido?.nfeLinkDanfe ?? null),
+    nfeLinkXml: temNfeNovaNoRecebido
+      ? recebido.nfeLinkXml
+      : (anterior?.nfeLinkXml ?? recebido?.nfeLinkXml ?? null),
+  };
+}
+
 export const AdminDashboard: React.FC = () => {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<
@@ -356,7 +399,6 @@ export const AdminDashboard: React.FC = () => {
   const [dashboardData, setDashboardData] = useState<DashboardData | null>(null);
   const [dashboardLoading, setDashboardLoading] = useState(false);
 
-  // Estado Clientes CRM e Ficha do Cliente
   const [clientesCrmList, setClientesCrmList] = useState<ClienteResumoCrm[]>([]);
   const [clientesLoading, setClientesLoading] = useState(false);
   const [clienteSearchQuery, setClienteSearchQuery] = useState('');
@@ -365,7 +407,6 @@ export const AdminDashboard: React.FC = () => {
   const [fichaClienteId, setFichaClienteId] = useState<number | null>(null);
   const [fichaModalOpen, setFichaModalOpen] = useState(false);
 
-  // Estado Modal Venda Balcão / WhatsApp
   const [vendaBalcaoOpen, setVendaBalcaoOpen] = useState(false);
 
   const [pedidosList, setPedidosList] = useState<Pedido[]>([]);
@@ -375,22 +416,13 @@ export const AdminDashboard: React.FC = () => {
   const [selectedOrderDetails, setSelectedOrderDetails] = useState<Pedido | null>(null);
   const [emitindoNfeId, setEmitindoNfeId] = useState<string | null>(null);
   const [sincronizandoNfeId, setSincronizandoNfeId] = useState<string | null>(null);
+  const [marcandoCanceladaNfeId, setMarcandoCanceladaNfeId] = useState<string | null>(null);
   const [pedidosSelecionados, setPedidosSelecionados] = useState<string[]>([]);
   const [emitindoLote, setEmitindoLote] = useState(false);
   const [socketInstance, setSocketInstance] = useState<ReturnType<typeof ioClient> | null>(null);
   const [logsList, setLogsList] = useState<LogAtividade[]>([]);
   const [logSearchQuery, setLogSearchQuery] = useState('');
 
-  // Estados Bloco 3 — Tarefa 5 (Cancelamento com Estorno no Mercado Pago)
-  const [cancelRefundModalOpen, setCancelRefundModalOpen] = useState(false);
-  const [pedidoParaCancelar, setPedidoParaCancelar] = useState<Pedido | null>(null);
-  const [tipoEstorno, setTipoEstorno] = useState<'TOTAL' | 'PARCIAL'>('TOTAL');
-  const [valorEstornoParcial, setValorEstornoParcial] = useState<string>('');
-  const [motivoCancelamentoInput, setMotivoCancelamentoInput] = useState<string>('');
-  const [devolverAoEstoque, setDevolverAoEstoque] = useState<boolean>(false);
-  const [processandoEstorno, setProcessandoEstorno] = useState<boolean>(false);
-
-  // Estados Bloco 3 — Tarefa 7 (Pagamento Aprovado Após 48h)
   const [verificandoMpLoading, setVerificandoMpLoading] = useState<boolean>(false);
   const [resultadoVerificacaoMp, setResultadoVerificacaoMp] = useState<VerificacaoMpResultado | null>(null);
   const [checandoEstoqueLoading, setChecandoEstoqueLoading] = useState<boolean>(false);
@@ -465,7 +497,15 @@ export const AdminDashboard: React.FC = () => {
   const [loadingMovimentacao, setLoadingMovimentacao] = useState<{ [key: string]: boolean }>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  // Seleciona automaticamente entre DEV e PROD conforme VITE_APP_ENV no .env
+  const toSafeNumber = (value: unknown, fallback = 0): number => {
+    const num = Number(value);
+    return Number.isFinite(num) ? num : fallback;
+  };
+
+  const formatMoney = (value: unknown, fallback = 0): string => {
+    return toSafeNumber(value, fallback).toFixed(2);
+  };
+
   const API_URL = (() => {
     if (typeof import.meta !== 'undefined' && import.meta.env) {
       const envMode = import.meta.env.VITE_APP_ENV;
@@ -593,10 +633,10 @@ export const AdminDashboard: React.FC = () => {
       if (!dados?.pedidoId) return;
 
       setPedidosList(prev =>
-        prev.map(p => (p.id === dados.pedidoId ? { ...p, ...dados } : p))
+        prev.map(p => (p.id === dados.pedidoId ? mesclarPedidoSemPerderNfe(p, dados) : p))
       );
       setSelectedOrderDetails(prev =>
-        prev && prev.id === dados.pedidoId ? { ...prev, ...dados } : prev
+        prev && prev.id === dados.pedidoId ? mesclarPedidoSemPerderNfe(prev, dados) : prev
       );
     };
 
@@ -620,10 +660,14 @@ export const AdminDashboard: React.FC = () => {
       if (dados?.pedido) {
         const pedidoAtualizado = dados.pedido;
         setPedidosList(prev =>
-          prev.map(p => (p.id === pedidoAtualizado.id ? pedidoAtualizado : p))
+          prev.map(p =>
+            p.id === pedidoAtualizado.id ? mesclarPedidoSemPerderNfe(p, pedidoAtualizado) : p
+          )
         );
         setSelectedOrderDetails(prev =>
-          prev && prev.id === pedidoAtualizado.id ? pedidoAtualizado : prev
+          prev && prev.id === pedidoAtualizado.id
+            ? mesclarPedidoSemPerderNfe(prev, pedidoAtualizado)
+            : prev
         );
       } else if (dados?.pedidoId) {
         carregarPedidos();
@@ -753,10 +797,17 @@ export const AdminDashboard: React.FC = () => {
       const response = await adminFetch(`${API_URL}/pedidos`);
       if (response.ok) {
         const data = await response.json();
-        setPedidosList(data);
+        setPedidosList(prevLista =>
+          data.map((novoPedido: Pedido) => {
+            const anterior = prevLista.find(p => p.id === novoPedido.id);
+            return mesclarPedidoSemPerderNfe(anterior, novoPedido);
+          })
+        );
         if (selectedOrderDetails) {
           const atualizado = data.find((p: Pedido) => p.id === selectedOrderDetails.id);
-          if (atualizado) setSelectedOrderDetails(atualizado);
+          if (atualizado) {
+            setSelectedOrderDetails(prev => mesclarPedidoSemPerderNfe(prev, atualizado));
+          }
         }
       }
     } catch (err) {
@@ -767,98 +818,6 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
-  // ==========================================================================
-  // BLOCO 3 — TAREFA 5: CANCELAMENTO COM ESTORNO NO MERCADO PAGO
-  // ==========================================================================
-  const abrirModalCancelamentoEstorno = (pedido: Pedido) => {
-    const valorTotal = getValorTotalPedido(pedido);
-    const jaEstornado = Number(pedido.valorEstornado || 0);
-    const saldoDisponivel = Math.max(0, Number((valorTotal - jaEstornado).toFixed(2)));
-
-    setPedidoParaCancelar(pedido);
-    setTipoEstorno('TOTAL');
-    setValorEstornoParcial(saldoDisponivel.toFixed(2));
-    setMotivoCancelamentoInput('');
-    setDevolverAoEstoque(false);
-    setCancelRefundModalOpen(true);
-  };
-
-  const fecharModalCancelamentoEstorno = () => {
-    setCancelRefundModalOpen(false);
-    setPedidoParaCancelar(null);
-    setMotivoCancelamentoInput('');
-    setValorEstornoParcial('');
-  };
-
-  const handleConfirmarCancelamentoComEstorno = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!pedidoParaCancelar) return;
-
-    const motivoLimpo = motivoCancelamentoInput.trim();
-    if (!motivoLimpo) {
-      alert('Informe o motivo do cancelamento/estorno para registro na auditoria.');
-      return;
-    }
-
-    const totalPedido = getValorTotalPedido(pedidoParaCancelar);
-    const jaEstornado = Number(pedidoParaCancelar.valorEstornado || 0);
-    const maxEstornavel = Math.max(0, Number((totalPedido - jaEstornado).toFixed(2)));
-
-    let valorNumericoParcial: number | undefined = undefined;
-    if (tipoEstorno === 'PARCIAL') {
-      valorNumericoParcial = Number(String(valorEstornoParcial).replace(',', '.'));
-      if (isNaN(valorNumericoParcial) || valorNumericoParcial <= 0 || valorNumericoParcial > maxEstornavel) {
-        alert(`Informe um valor de estorno parcial válido entre R$ 0,01 e R$ ${maxEstornavel.toFixed(2)}.`);
-        return;
-      }
-    }
-
-    const confirmacao = window.confirm(
-      tipoEstorno === 'TOTAL'
-        ? `Confirma o CANCELAMENTO TOTAL do pedido #${pedidoParaCancelar.codigoPedido || pedidoParaCancelar.id.slice(0, 8)} com estorno de R$ ${maxEstornavel.toFixed(2)} no Mercado Pago?`
-        : `Confirma o ESTORNO PARCIAL de R$ ${valorNumericoParcial?.toFixed(2)} no Mercado Pago para este pedido?`
-    );
-    if (!confirmacao) return;
-
-    setProcessandoEstorno(true);
-    try {
-      const response = await adminFetch(`${API_URL}/pedidos/${pedidoParaCancelar.id}/cancelar-com-estorno`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          tipoEstorno,
-          valorEstorno: tipoEstorno === 'PARCIAL' ? valorNumericoParcial : undefined,
-          motivo: motivoLimpo,
-          devolverEstoque: devolverAoEstoque,
-        }),
-      });
-
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data?.message || data?.error || 'Erro ao processar cancelamento/estorno.');
-      }
-
-      alert(data?.message || 'Estorno e cancelamento processados com sucesso!');
-      fecharModalCancelamentoEstorno();
-
-      await Promise.all([
-        carregarPedidos(),
-        carregarProdutos(),
-        carregarMovimentacoes(),
-        carregarDashboard(),
-        carregarLogsAtividade(),
-      ]);
-    } catch (err: any) {
-      if (err instanceof AdminSessionExpiredError) return;
-      alert(err.message || 'Erro ao comunicar com o servidor para estorno.');
-    } finally {
-      setProcessandoEstorno(false);
-    }
-  };
-
-  // ==========================================================================
-  // BLOCO 3 — TAREFA 7: PAGAMENTO TARDIO (> 48H) — CONFERÊNCIA, ESTOQUE E AJUSTE
-  // ==========================================================================
   const abrirDetalhesPedido = (pedido: Pedido) => {
     setSelectedOrderDetails(pedido);
     setResultadoVerificacaoMp(null);
@@ -868,7 +827,7 @@ export const AdminDashboard: React.FC = () => {
 
     const mapaQtd: { [itemId: string]: number } = {};
     (pedido.itens || []).forEach(item => {
-      mapaQtd[item.id] = Number(item.quantidade) || 1;
+      mapaQtd[item.id] = toSafeNumber(item.quantidade, 1) || 1;
     });
     setQuantidadesAjustadas(mapaQtd);
 
@@ -957,8 +916,8 @@ export const AdminDashboard: React.FC = () => {
       produtoId: item.produtoId,
       corId: item.corId,
       tamanhoId: item.tamanhoId,
-      novaQuantidade: Math.max(0, Number(quantidadesAjustadas[item.id] ?? item.quantidade)),
-      precoUnitario: Number(item.precoUnitario),
+      novaQuantidade: Math.max(0, toSafeNumber(quantidadesAjustadas[item.id] ?? item.quantidade, 0)),
+      precoUnitario: toSafeNumber(item.precoUnitario, 0),
     }));
 
     const totalItensMantidos = itensAtualizados.reduce(
@@ -967,7 +926,7 @@ export const AdminDashboard: React.FC = () => {
     );
 
     if (totalItensMantidos <= 0) {
-      alert('Se todos os itens forem zerados, utilize o botão "Cancelar e Estornar 100% no MP".');
+      alert('Se todos os itens forem zerados, utilize o painel de Pós-Venda para cancelar e estornar.');
       return;
     }
 
@@ -1039,10 +998,10 @@ export const AdminDashboard: React.FC = () => {
   const aplicarDadosFiscaisNoEstado = (pedidoId: string, fiscal: any) => {
     if (!fiscal) return;
     setPedidosList(prev =>
-      prev.map(p => (p.id === pedidoId ? { ...p, ...fiscal } : p))
+      prev.map(p => (p.id === pedidoId ? mesclarPedidoSemPerderNfe(p, fiscal) : p))
     );
     setSelectedOrderDetails(prev =>
-      prev && prev.id === pedidoId ? { ...prev, ...fiscal } : prev
+      prev && prev.id === pedidoId ? mesclarPedidoSemPerderNfe(prev, fiscal) : prev
     );
   };
 
@@ -1085,7 +1044,7 @@ export const AdminDashboard: React.FC = () => {
           data.pedidosFiscais.map((item: any) => [item.pedidoId, item])
         );
         setPedidosList(prev =>
-          prev.map(p => (mapa.has(p.id) ? { ...p, ...mapa.get(p.id) } : p))
+          prev.map(p => (mapa.has(p.id) ? mesclarPedidoSemPerderNfe(p, mapa.get(p.id)) : p))
         );
       } else {
         await carregarPedidos();
@@ -1180,16 +1139,51 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
+  const handleMarcarNfeCanceladaPedido = async (pedidoId: string) => {
+    if (!window.confirm('Confirma que a NF-e já foi cancelada na Bling e deseja marcá-la como CANCELADA neste pedido?')) {
+      return;
+    }
+
+    try {
+      setMarcandoCanceladaNfeId(pedidoId);
+      const response = await adminFetch(`${API_URL}/bling/pedidos/${pedidoId}/marcar-cancelada`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.message || data?.error || 'Não foi possível marcar a NF-e como cancelada.');
+      }
+
+      if (data?.fiscal) {
+        aplicarDadosFiscaisNoEstado(pedidoId, data.fiscal);
+      } else {
+        await carregarPedidos();
+      }
+
+      alert(data?.message || 'NF-e marcada como CANCELADA no sistema!');
+      await carregarLogsAtividade();
+    } catch (err: any) {
+      if (err instanceof AdminSessionExpiredError) return;
+      alert(err.message || 'Erro ao atualizar status da NF-e.');
+    } finally {
+      setMarcandoCanceladaNfeId(null);
+    }
+  };
+
   const handleUpdateStatusPedido = async (pedidoId: string, novoStatus: Pedido['status']) => {
     const pedidoAtual = pedidosList.find(p => p.id === pedidoId);
 
-    // Se o pedido já está PAGO (ou superior) e o admin escolheu CANCELADO no select, abre o fluxo completo de estorno no Mercado Pago
     if (
       novoStatus === 'CANCELADO' &&
       pedidoAtual &&
       ['PAGO', 'ESTORNO_PARCIAL', 'EM_SEPARACAO', 'ENVIADO', 'PAGO_APOS_EXPIRACAO'].includes(pedidoAtual.status)
     ) {
-      abrirModalCancelamentoEstorno(pedidoAtual);
+      alert(
+        'Para cancelar ou estornar pedidos já pagos ou enviados, abra "Ver Detalhes" e utilize o painel de Pós-Venda para controlar reposição de estoque, estorno e NF-e na Bling.'
+      );
+      abrirDetalhesPedido(pedidoAtual);
       return;
     }
 
@@ -1204,15 +1198,17 @@ export const AdminDashboard: React.FC = () => {
       if (!response.ok) throw new Error(data.message || 'Erro ao atualizar status do pedido.');
 
       if (data.pedido) {
-        setPedidosList(prev => prev.map(p => p.id === pedidoId ? data.pedido : p));
+        setPedidosList(prev =>
+          prev.map(p => (p.id === pedidoId ? mesclarPedidoSemPerderNfe(p, data.pedido) : p))
+        );
 
         if (selectedOrderDetails && selectedOrderDetails.id === pedidoId) {
-          setSelectedOrderDetails(data.pedido);
+          setSelectedOrderDetails(prev => mesclarPedidoSemPerderNfe(prev, data.pedido));
         }
       } else {
-        setPedidosList(prev => prev.map(p => p.id === pedidoId ? { ...p, status: novoStatus } : p));
+        setPedidosList(prev => prev.map(p => (p.id === pedidoId ? { ...p, status: novoStatus } : p)));
         if (selectedOrderDetails && selectedOrderDetails.id === pedidoId) {
-          setSelectedOrderDetails(prev => prev ? { ...prev, status: novoStatus } : null);
+          setSelectedOrderDetails(prev => (prev ? { ...prev, status: novoStatus } : null));
         }
       }
 
@@ -1347,12 +1343,12 @@ export const AdminDashboard: React.FC = () => {
               ? p.imagens.map((img: any) => resolveImageUrl(img.url))
               : ['https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?q=80&w=200'],
             rawImages: p.imagens || [],
-            originalPrice: Number(p.preco),
+            originalPrice: toSafeNumber(p.preco, 0),
             isVisible: p.isVisible !== undefined ? Boolean(p.isVisible) : true,
             hasOffer: Boolean(p.temOferta || p.hasOffer),
-            offerPrice: Number(p.precoPromocional || p.offerPrice || 0),
-            sizes: estoqueList.map((t: any) => t.tamanho?.nome || t.tamanhoId),
-            colors: coresFormatadas.length > 0 ? coresFormatadas : (p.cores ? p.cores.map((c: any) => ({ nome: c.cor?.nome || c.nome, hex: c.cor?.hex || '#000000' })) : []),
+            offerPrice: toSafeNumber(p.precoPromocional || p.offerPrice || 0, 0),
+            sizes: estoqueList.map((t: any) => extrairTextoSeguro(t.tamanho?.nome || t.tamanho || t.tamanhoId, 'Único')),
+            colors: coresFormatadas.length > 0 ? coresFormatadas : (p.cores ? p.cores.map((c: any) => ({ nome: extrairTextoSeguro(c.cor?.nome || c.nome, 'Padrão'), hex: c.cor?.hex || '#000000' })) : []),
             rawSizes: estoqueList,
             rawColors: p.cores || [],
             ativo: p.ativo,
@@ -1377,11 +1373,11 @@ export const AdminDashboard: React.FC = () => {
         const formattedMovements: StockMovement[] = data.map((m: any) => ({
           id: m.id,
           productId: m.produtoId,
-          colorName: m.corNome,
-          size: m.tamanho,
+          colorName: extrairTextoSeguro(m.corNome, 'Padrão'),
+          size: extrairTextoSeguro(m.tamanho, 'Único'),
           type: m.tipo,
           quantity: m.quantidade,
-          reason: m.motivo?.nome || m.motivo || 'Manual',
+          reason: extrairTextoSeguro(m.motivo?.nome || m.motivo, 'Manual'),
           date: new Date(m.data).toLocaleDateString('pt-BR'),
           admin: m.admin
         }));
@@ -2248,8 +2244,8 @@ export const AdminDashboard: React.FC = () => {
 
     if (rawList.length > 0) {
       rawList.forEach((item: any) => {
-        const cName = item.cor?.nome || 'Padrão';
-        const sName = item.tamanho?.nome || item.tamanhoId || 'Único';
+        const cName = extrairTextoSeguro(item.cor?.nome || item.cor, 'Padrão');
+        const sName = extrairTextoSeguro(item.tamanho?.nome || item.tamanho || item.tamanhoId, 'Único');
         const baseEstoque = item.estoque ?? 0;
         const currentStockVal = getAvailableStockByColorAndSize(prod.id, cName, sName, baseEstoque);
 
@@ -2258,7 +2254,8 @@ export const AdminDashboard: React.FC = () => {
       });
     } else {
       prod.sizes.forEach(sz => {
-        const currentStockVal = getAvailableStockByColorAndSize(prod.id, 'Padrão', sz, 0);
+        const sName = extrairTextoSeguro(sz, 'Único');
+        const currentStockVal = getAvailableStockByColorAndSize(prod.id, 'Padrão', sName, 0);
         if (currentStockVal === 0) temEsgotado = true;
         if (currentStockVal > 0 && currentStockVal <= 3) temBaixo = true;
       });
@@ -2402,6 +2399,13 @@ export const AdminDashboard: React.FC = () => {
         </span>
       );
     }
+    if (pedido.nfeStatus === 'CANCELADA') {
+      return (
+        <span style={{ backgroundColor: '#fee2e2', color: '#991b1b', padding: '3px 8px', borderRadius: '999px', fontSize: '0.75rem', fontWeight: 700 }}>
+          🚫 CANCELADA
+        </span>
+      );
+    }
     if (pedido.nfeStatus === 'FILA') {
       return (
         <span style={{ backgroundColor: '#fef3c7', color: '#92400e', padding: '3px 8px', borderRadius: '999px', fontSize: '0.75rem', fontWeight: 700 }}>
@@ -2451,15 +2455,11 @@ export const AdminDashboard: React.FC = () => {
   };
 
   const getValorTotalPedido = (p: Pedido): number => {
-    const val = p.total ?? p.valorTotal ?? 0;
-    const num = Number(val);
-    return isNaN(num) ? 0 : num;
+    return toSafeNumber(p?.total ?? p?.valorTotal ?? 0, 0);
   };
 
   const getFretePedido = (p: Pedido): number => {
-    const val = p.freteValor ?? p.valorFrete ?? 0;
-    const num = Number(val);
-    return isNaN(num) ? 0 : num;
+    return toSafeNumber(p?.freteValor ?? p?.valorFrete ?? 0, 0);
   };
 
   const formatarDataPedido = (p: Pedido): string => {
@@ -2478,7 +2478,7 @@ export const AdminDashboard: React.FC = () => {
     p => p.status === 'PAGO_APOS_EXPIRACAO'
   ).length;
 
-  const ltvTotalCrm = clientesCrmList.reduce((acc, c) => acc + Number(c.ltv || 0), 0);
+  const ltvTotalCrm = clientesCrmList.reduce((acc, c) => acc + toSafeNumber(c.ltv, 0), 0);
 
   const todosFiltradosSelecionados =
     filteredPedidos.length > 0 &&
@@ -2686,7 +2686,7 @@ export const AdminDashboard: React.FC = () => {
                               <strong>{cli.totalPedidosPagos}</strong> / {cli.totalPedidos}
                             </td>
                             <td className={styles.crmLtvText}>
-                              {Number(cli.ltv || 0).toLocaleString('pt-BR', {
+                              {toSafeNumber(cli.ltv, 0).toLocaleString('pt-BR', {
                                 style: 'currency',
                                 currency: 'BRL',
                               })}
@@ -2912,7 +2912,7 @@ export const AdminDashboard: React.FC = () => {
                                   {item.produto?.nome || item.produto?.name || 'Produto'}
                                 </td>
                                 <td className={styles.dashboardTableVariationCell}>
-                                  {item.corNome} / {item.tamanho}
+                                  {extrairTextoSeguro(item.corNome, 'Padrão')} / {extrairTextoSeguro(item.tamanho, 'Único')}
                                 </td>
                                 <td className={styles.dashboardTableCell}>
                                   <span className={item.tipo === 'ENTRADA' ? styles.motivoTipoBadgeEntrada : styles.motivoTipoBadgeSaida}>
@@ -2922,7 +2922,7 @@ export const AdminDashboard: React.FC = () => {
                                 <td className={item.tipo === 'ENTRADA' ? styles.dashboardTableQuantityGreen : styles.dashboardTableQuantityRed}>
                                   {item.tipo === 'ENTRADA' ? `+${item.quantidade}` : `-${item.quantidade}`}
                                 </td>
-                                <td className={styles.dashboardTableReasonCell}>{item.motivo?.nome || '—'}</td>
+                                <td className={styles.dashboardTableReasonCell}>{extrairTextoSeguro(item.motivo?.nome || item.motivo, '—')}</td>
                                 <td className={styles.dashboardTableAdminCell}>
                                   {item.admin?.nome || 'Administrador'}
                                 </td>
@@ -3015,7 +3015,7 @@ export const AdminDashboard: React.FC = () => {
                 <div className={styles.orderSummaryCard}>
                   <span className={styles.orderSummaryLabel}>Faturamento Vendas</span>
                   <span className={styles.orderSummaryValue} style={{ color: '#059669' }}>
-                    R$ {totalVendasRealizadas.toFixed(2)}
+                    R$ {formatMoney(totalVendasRealizadas)}
                   </span>
                 </div>
               </div>
@@ -3114,7 +3114,7 @@ export const AdminDashboard: React.FC = () => {
                         const isPJ = pedido.tipoFaturamento === 'PJ';
                         const docFormatado = formatarDocumentoAdmin(pedido.cpf || pedido.clienteCpf, pedido.tipoFaturamento);
                         const estaSelecionado = pedidosSelecionados.includes(pedido.id);
-                        const podeEstornar = ['PAGO', 'ESTORNO_PARCIAL', 'EM_SEPARACAO', 'ENVIADO', 'PAGO_APOS_EXPIRACAO'].includes(pedido.status);
+                        const valorEstornadoNum = toSafeNumber(pedido.valorEstornado, 0);
 
                         return (
                           <tr
@@ -3160,10 +3160,10 @@ export const AdminDashboard: React.FC = () => {
                               </span>
                             </td>
                             <td>
-                              <strong style={{ color: '#0f172a', whiteSpace: 'nowrap' }}>R$ {valorTotal.toFixed(2)}</strong>
-                              {Number(pedido.valorEstornado || 0) > 0 && (
+                              <strong style={{ color: '#0f172a', whiteSpace: 'nowrap' }}>R$ {formatMoney(valorTotal)}</strong>
+                              {valorEstornadoNum > 0 && (
                                 <span style={{ display: 'block', fontSize: '0.72rem', color: '#b91c1c', fontWeight: 700 }}>
-                                  Estornado: R$ {Number(pedido.valorEstornado).toFixed(2)}
+                                  Estornado: R$ {formatMoney(valorEstornadoNum)}
                                 </span>
                               )}
                             </td>
@@ -3192,25 +3192,13 @@ export const AdminDashboard: React.FC = () => {
                               </select>
                             </td>
                             <td>
-                              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                                <button
-                                  type="button"
-                                  className={styles.btnEditTable}
-                                  onClick={() => abrirDetalhesPedido(pedido)}
-                                >
-                                  👁️ Ver Detalhes
-                                </button>
-                                {podeEstornar && (
-                                  <button
-                                    type="button"
-                                    className={styles.btnDeleteTable}
-                                    onClick={() => abrirModalCancelamentoEstorno(pedido)}
-                                    title="Cancelar pedido e realizar estorno no Mercado Pago"
-                                  >
-                                    💸 Estornar
-                                  </button>
-                                )}
-                              </div>
+                              <button
+                                type="button"
+                                className={styles.btnEditTable}
+                                onClick={() => abrirDetalhesPedido(pedido)}
+                              >
+                                👁️ Ver Detalhes
+                              </button>
                             </td>
                           </tr>
                         );
@@ -3238,23 +3226,11 @@ export const AdminDashboard: React.FC = () => {
                     <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexShrink: 0, flexWrap: 'wrap' }}>
                       {renderBadgeStatusPedido(selectedOrderDetails.status)}
                       {renderBadgeStatusNfe(selectedOrderDetails)}
-                      {['PAGO', 'ESTORNO_PARCIAL', 'EM_SEPARACAO', 'ENVIADO', 'PAGO_APOS_EXPIRACAO'].includes(selectedOrderDetails.status) && (
-                        <button
-                          type="button"
-                          className={styles.btnRefundDanger}
-                          onClick={() => abrirModalCancelamentoEstorno(selectedOrderDetails)}
-                        >
-                          ❌ Cancelar / Estornar no MP
-                        </button>
-                      )}
                     </div>
                   </div>
 
                   <div className={styles.orderDetailsGrid}>
 
-                    {/* ============================================================
-                        TAREFA 7: RESOLUÇÃO DE PAGAMENTO APROVADO APÓS EXPIRAÇÃO (> 48H)
-                       ============================================================ */}
                     {selectedOrderDetails.status === 'PAGO_APOS_EXPIRACAO' && (
                       <div className={styles.criticalResolutionBox}>
                         <div className={styles.criticalResolutionHeader}>
@@ -3322,14 +3298,6 @@ export const AdminDashboard: React.FC = () => {
                           >
                             {modoAjusteItensPedido ? 'Fechar Ajuste de Itens' : '✏️ Ajustar Itens + Estorno Parcial'}
                           </button>
-
-                          <button
-                            type="button"
-                            className={styles.btnRefundDanger}
-                            onClick={() => abrirModalCancelamentoEstorno(selectedOrderDetails)}
-                          >
-                            ❌ Cancelar e Estornar 100% no MP
-                          </button>
                         </div>
 
                         {resultadoVerificacaoMp && (
@@ -3338,7 +3306,7 @@ export const AdminDashboard: React.FC = () => {
                             <div style={{ marginTop: '6px', display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
                               <span>ID Pagamento: <code>{resultadoVerificacaoMp.paymentId}</code></span>
                               <span>Status MP: <strong>{resultadoVerificacaoMp.status.toUpperCase()}</strong></span>
-                              <span>Valor Pago: <strong>R$ {Number(resultadoVerificacaoMp.transactionAmount || 0).toFixed(2)}</strong></span>
+                              <span>Valor Pago: <strong>R$ {formatMoney(resultadoVerificacaoMp.transactionAmount)}</strong></span>
                               {resultadoVerificacaoMp.paymentMethodId && (
                                 <span>Meio: <strong>{resultadoVerificacaoMp.paymentMethodId.toUpperCase()}</strong></span>
                               )}
@@ -3361,9 +3329,9 @@ export const AdminDashboard: React.FC = () => {
                                   className={it.disponivel ? styles.stockCheckItemOk : styles.stockCheckItemMissing}
                                 >
                                   <div>
-                                    <strong>{it.nomeProduto}</strong>
+                                    <strong>{extrairTextoSeguro(it.nomeProduto, 'Produto')}</strong>
                                     {it.corNome || it.tamanho ? (
-                                      <span> ({it.corNome || 'Padrão'} / {it.tamanho || 'Único'})</span>
+                                      <span> ({extrairTextoSeguro(it.corNome, 'Padrão')} / {extrairTextoSeguro(it.tamanho, 'Único')})</span>
                                     ) : null}
                                   </div>
                                   <div>
@@ -3383,13 +3351,17 @@ export const AdminDashboard: React.FC = () => {
                             </strong>
 
                             {(selectedOrderDetails.itens || []).map(item => {
-                              const qtdAtual = quantidadesAjustadas[item.id] ?? item.quantidade;
+                              const qtdAtual = toSafeNumber(quantidadesAjustadas[item.id] ?? item.quantidade, 0);
+                              const corTexto = extrairTextoSeguro(item.corNome, 'Padrão');
+                              const tamanhoTexto = extrairTextoSeguro(item.tamanho || item.tamanhoNome, 'Único');
+                              const nomeTexto = extrairTextoSeguro(item.nomeProduto || item.produtoNome, 'Produto');
+
                               return (
                                 <div key={item.id} className={styles.adjustItemRow}>
                                   <div style={{ flex: 1, minWidth: '180px' }}>
-                                    <strong>{item.nomeProduto || item.produtoNome}</strong>
+                                    <strong>{nomeTexto}</strong>
                                     <span style={{ display: 'block', fontSize: '0.78rem', color: '#64748b' }}>
-                                      Cor: {item.corNome || 'Padrão'} | Tam: {item.tamanho || item.tamanhoNome || 'Único'} | Unitário: R$ {Number(item.precoUnitario).toFixed(2)}
+                                      Cor: {corTexto} | Tam: {tamanhoTexto} | Unitário: R$ {formatMoney(item.precoUnitario)}
                                     </span>
                                   </div>
                                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -3402,7 +3374,7 @@ export const AdminDashboard: React.FC = () => {
                                       onChange={e =>
                                         setQuantidadesAjustadas(prev => ({
                                           ...prev,
-                                          [item.id]: Math.max(0, Number(e.target.value)),
+                                          [item.id]: Math.max(0, toSafeNumber(e.target.value, 0)),
                                         }))
                                       }
                                       className={styles.adjustQtyInput}
@@ -3414,8 +3386,8 @@ export const AdminDashboard: React.FC = () => {
 
                             {(() => {
                               const subtotalNovo = (selectedOrderDetails.itens || []).reduce((acc, item) => {
-                                const q = quantidadesAjustadas[item.id] ?? item.quantidade;
-                                return acc + q * Number(item.precoUnitario);
+                                const q = toSafeNumber(quantidadesAjustadas[item.id] ?? item.quantidade, 0);
+                                return acc + q * toSafeNumber(item.precoUnitario, 0);
                               }, 0);
                               const frete = getFretePedido(selectedOrderDetails);
                               const novoTotal = subtotalNovo + frete;
@@ -3423,10 +3395,10 @@ export const AdminDashboard: React.FC = () => {
 
                               return (
                                 <div className={styles.refundSummaryBox}>
-                                  <span>Total Original Pago: <strong>R$ {getValorTotalPedido(selectedOrderDetails).toFixed(2)}</strong></span>
-                                  <span>Novo Total do Pedido (com frete): <strong>R$ {novoTotal.toFixed(2)}</strong></span>
+                                  <span>Total Original Pago: <strong>R$ {formatMoney(getValorTotalPedido(selectedOrderDetails))}</strong></span>
+                                  <span>Novo Total do Pedido (com frete): <strong>R$ {formatMoney(novoTotal)}</strong></span>
                                   <span style={{ color: '#b91c1c' }}>
-                                    Diferença a Estornar no Mercado Pago: <strong>R$ {diferenca.toFixed(2)}</strong>
+                                    Diferença a Estornar no Mercado Pago: <strong>R$ {formatMoney(diferenca)}</strong>
                                   </span>
                                 </div>
                               );
@@ -3457,20 +3429,17 @@ export const AdminDashboard: React.FC = () => {
                       </div>
                     )}
 
-                    {/* ============================================================
-                        INFORMAÇÃO DE ESTORNO JÁ REALIZADO (SE HOUVER)
-                       ============================================================ */}
-                    {(Number(selectedOrderDetails.valorEstornado || 0) > 0 || selectedOrderDetails.motivoCancelamento) && (
+                    {(toSafeNumber(selectedOrderDetails.valorEstornado, 0) > 0 || selectedOrderDetails.motivoCancelamento) && (
                       <div className={styles.orderInfoBlock} style={{ backgroundColor: '#fef2f2', borderColor: '#fecaca' }}>
                         <h4 className={styles.orderInfoTitle} style={{ color: '#991b1b', borderColor: '#fecaca' }}>
                           💸 Registro de Cancelamento / Estorno Mercado Pago
                         </h4>
                         <div className={styles.orderFieldsGrid}>
-                          {Number(selectedOrderDetails.valorEstornado || 0) > 0 && (
+                          {toSafeNumber(selectedOrderDetails.valorEstornado, 0) > 0 && (
                             <div className={styles.orderFieldItem}>
                               <span className={styles.orderFieldLabel}>Valor Estornado no MP:</span>
                               <span className={styles.orderFieldValue} style={{ color: '#b91c1c', fontWeight: 700 }}>
-                                R$ {Number(selectedOrderDetails.valorEstornado).toFixed(2)}
+                                R$ {formatMoney(selectedOrderDetails.valorEstornado)}
                               </span>
                             </div>
                           )}
@@ -3503,6 +3472,28 @@ export const AdminDashboard: React.FC = () => {
                             </button>
                           )}
 
+                          {(selectedOrderDetails.blingNfeId || selectedOrderDetails.nfeNumero || selectedOrderDetails.chaveAcessoNfe) &&
+                            selectedOrderDetails.nfeStatus !== 'CANCELADA' && (
+                              <button
+                                type="button"
+                                className={styles.btnSecondary}
+                                style={{
+                                  padding: '6px 12px',
+                                  fontSize: '0.8rem',
+                                  backgroundColor: '#fef2f2',
+                                  color: '#991b1b',
+                                  border: '1px solid #fecaca',
+                                  fontWeight: 600,
+                                }}
+                                disabled={marcandoCanceladaNfeId === selectedOrderDetails.id}
+                                onClick={() => handleMarcarNfeCanceladaPedido(selectedOrderDetails.id)}
+                              >
+                                {marcandoCanceladaNfeId === selectedOrderDetails.id
+                                  ? 'Marcando...'
+                                  : '🚫 Marcar NF-e como Cancelada'}
+                              </button>
+                            )}
+
                           <button
                             type="button"
                             className={styles.btnPrimary}
@@ -3522,9 +3513,11 @@ export const AdminDashboard: React.FC = () => {
                                   ? '⏳ Processando...'
                                   : selectedOrderDetails.nfeStatus === 'AUTORIZADA' && selectedOrderDetails.chaveAcessoNfe
                                     ? '✅ NF-e Autorizada'
-                                    : selectedOrderDetails.blingNfeId
-                                      ? '🔄 Reemitir NF-e'
-                                      : '🧾 Emitir NF-e'}
+                                    : selectedOrderDetails.nfeStatus === 'CANCELADA'
+                                      ? '🧾 Emitir Nova NF-e'
+                                      : selectedOrderDetails.blingNfeId
+                                        ? '🔄 Reemitir NF-e'
+                                        : '🧾 Emitir NF-e'}
                           </button>
                         </div>
                       </div>
@@ -3550,7 +3543,10 @@ export const AdminDashboard: React.FC = () => {
                           <span className={styles.orderFieldLabel}>Chave de Acesso:</span>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                             <code style={{ background: '#fff', padding: '4px 8px', borderRadius: '4px', border: '1px solid #e2e8f0', fontSize: '0.8rem', overflowWrap: 'anywhere' }}>
-                              {selectedOrderDetails.chaveAcessoNfe || 'Aguardando autorização da SEFAZ'}
+                              {selectedOrderDetails.chaveAcessoNfe ||
+                                (selectedOrderDetails.nfeStatus === 'CANCELADA'
+                                  ? 'NF-e cancelada'
+                                  : 'Aguardando autorização da SEFAZ')}
                             </code>
                             {selectedOrderDetails.chaveAcessoNfe && (
                               <button
@@ -3883,11 +3879,13 @@ export const AdminDashboard: React.FC = () => {
                       <h4 className={styles.orderInfoTitle}>🛍️ Produtos Comprados ({selectedOrderDetails.itens?.length || 0})</h4>
                       <div className={styles.orderItemList}>
                         {selectedOrderDetails.itens?.map((item, idx) => {
-                          const nomeProd = item.nomeProduto || item.produtoNome || 'Produto sem nome';
+                          const nomeProd = extrairTextoSeguro(item.nomeProduto || item.produtoNome, 'Produto sem nome');
                           const produtoRelacionado = products.find(p => p.name === nomeProd || p.id === (item as any).produtoId);
                           const imagemCapa = resolveImageUrl(item.imagemUrl || produtoRelacionado?.images[0] || 'https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?q=80&w=200');
                           const produtoIdExibicao = item.produtoId || produtoRelacionado?.id || '—';
-                          const tamanhoExibicao = item.tamanho || item.tamanhoNome || 'Único';
+                          const tamanhoExibicao = extrairTextoSeguro(item.tamanho || item.tamanhoNome, 'Único');
+                          const corExibicao = extrairTextoSeguro(item.corNome, 'Padrão');
+                          const subtotalItem = toSafeNumber(item.precoUnitario, 0) * toSafeNumber(item.quantidade, 0);
 
                           return (
                             <div key={item.id || idx} className={styles.orderItemRow} style={{ padding: '10px 0', borderBottom: '1px solid #e2e8f0', flexWrap: 'wrap' }}>
@@ -3910,12 +3908,12 @@ export const AdminDashboard: React.FC = () => {
                                 </div>
 
                                 <div className={styles.orderItemSub} style={{ fontSize: '0.82rem', color: '#334155' }}>
-                                  Cor: <strong>{item.corNome || 'Padrão'}</strong> &nbsp;|&nbsp; Tam: <strong>{tamanhoExibicao}</strong> &nbsp;|&nbsp; Qtd: <strong>{item.quantidade} un</strong>
+                                  Cor: <strong>{corExibicao}</strong> &nbsp;|&nbsp; Tam: <strong>{tamanhoExibicao}</strong> &nbsp;|&nbsp; Qtd: <strong>{item.quantidade} un</strong>
                                 </div>
                               </div>
 
                               <div className={styles.orderItemPrice} style={{ fontSize: '1rem', fontWeight: 700, color: '#16a34a' }}>
-                                R$ {(Number(item.precoUnitario) * Number(item.quantidade)).toFixed(2)}
+                                R$ {formatMoney(subtotalItem)}
                               </div>
                             </div>
                           );
@@ -3930,27 +3928,25 @@ export const AdminDashboard: React.FC = () => {
                         return (
                           <div style={{ marginTop: '16px', paddingTop: '12px', borderTop: '2px dashed #cbd5e1', display: 'flex', flexDirection: 'column', gap: '6px', alignItems: 'flex-end' }}>
                             <span style={{ fontSize: '0.85rem', color: '#64748b' }}>
-                              Subtotal dos produtos: R$ {subtotalCalculado.toFixed(2)}
+                              Subtotal dos produtos: R$ {formatMoney(subtotalCalculado)}
                             </span>
                             <span style={{ fontSize: '0.85rem', color: '#64748b' }}>
-                              Frete / Envio: R$ {valorFrete.toFixed(2)}
+                              Frete / Envio: R$ {formatMoney(valorFrete)}
                             </span>
                             <span style={{ fontSize: '1.15rem', fontWeight: 700, color: '#0f172a', marginTop: '4px' }}>
-                              Total Pago: R$ {totalGeral.toFixed(2)}
+                              Total Pago: R$ {formatMoney(totalGeral)}
                             </span>
                           </div>
                         );
                       })()}
                     </div>
 
-                    {/* ============================================================
-                        FLXUO PÓS-VENDA: DEVOLUÇÃO POR ITEM, REPOSIÇÃO MANUAL & BLING
-                       ============================================================ */}
                     <PosVendaPedidoBox
                       pedido={selectedOrderDetails}
                       apiUrl={API_URL}
                       adminFetch={adminFetch}
                       onEmitirNovaNfe={handleEmitirNfePedido}
+                      onMarcarNfeCancelada={handleMarcarNfeCanceladaPedido}
                       onSucessoOperacao={async () => {
                         await Promise.all([
                           carregarPedidos(),
@@ -3988,137 +3984,6 @@ export const AdminDashboard: React.FC = () => {
                     </div>
 
                   </div>
-                </div>
-              </div>
-            )}
-
-            {/* ============================================================
-                MODAL TAREFA 5: CANCELAMENTO COM ESTORNO NO MERCADO PAGO
-               ============================================================ */}
-            {cancelRefundModalOpen && pedidoParaCancelar && (
-              <div className={styles.modalOverlay} onClick={fecharModalCancelamentoEstorno} style={{ zIndex: 1100 }}>
-                <div
-                  className={styles.modalContentBox}
-                  onClick={e => e.stopPropagation()}
-                  style={{ maxWidth: '540px' }}
-                >
-                  <button
-                    type="button"
-                    className={styles.modalCloseButton}
-                    onClick={fecharModalCancelamentoEstorno}
-                  >
-                    ✕
-                  </button>
-
-                  <h3 style={{ marginTop: 0, color: '#991b1b', fontSize: '1.2rem' }}>
-                    💸 Cancelar / Estornar no Mercado Pago
-                  </h3>
-                  <p className={styles.infoText} style={{ marginBottom: '14px' }}>
-                    Pedido <strong>#{pedidoParaCancelar.codigoPedido || pedidoParaCancelar.id.slice(0, 8)}</strong> — Cliente: <strong>{pedidoParaCancelar.clienteNome}</strong>
-                  </p>
-
-                  {(() => {
-                    const totalPedido = getValorTotalPedido(pedidoParaCancelar);
-                    const jaEstornado = Number(pedidoParaCancelar.valorEstornado || 0);
-                    const saldoEstornavel = Math.max(0, Number((totalPedido - jaEstornado).toFixed(2)));
-
-                    return (
-                      <form onSubmit={handleConfirmarCancelamentoComEstorno} className={styles.form}>
-                        <div className={styles.refundSummaryBox}>
-                          <span>Valor Total do Pedido: <strong>R$ {totalPedido.toFixed(2)}</strong></span>
-                          {jaEstornado > 0 && (
-                            <span>Já Estornado Anteriormente: <strong>R$ {jaEstornado.toFixed(2)}</strong></span>
-                          )}
-                          <span>Saldo Disponível para Estorno no MP: <strong>R$ {saldoEstornavel.toFixed(2)}</strong></span>
-                        </div>
-
-                        <div className={styles.group}>
-                          <label>Modalidade do Estorno</label>
-                          <div className={styles.radioGroupFlex}>
-                            <label className={styles.radioLabelFlex}>
-                              <input
-                                type="radio"
-                                name="tipoEstorno"
-                                value="TOTAL"
-                                checked={tipoEstorno === 'TOTAL'}
-                                onChange={() => setTipoEstorno('TOTAL')}
-                              />
-                              Estorno Total (100% + Cancelar Pedido)
-                            </label>
-                            <label className={styles.radioLabelFlex}>
-                              <input
-                                type="radio"
-                                name="tipoEstorno"
-                                value="PARCIAL"
-                                checked={tipoEstorno === 'PARCIAL'}
-                                onChange={() => setTipoEstorno('PARCIAL')}
-                              />
-                              Estorno Parcial (R$)
-                            </label>
-                          </div>
-                        </div>
-
-                        {tipoEstorno === 'PARCIAL' && (
-                          <div className={styles.group}>
-                            <label>Valor a Estornar no Mercado Pago (R$)</label>
-                            <input
-                              type="number"
-                              step="0.01"
-                              min="0.01"
-                              max={saldoEstornavel}
-                              value={valorEstornoParcial}
-                              onChange={e => setValorEstornoParcial(e.target.value)}
-                              required
-                            />
-                          </div>
-                        )}
-
-                        <div className={styles.group}>
-                          <label>Motivo do Cancelamento / Estorno (Obrigatório · LogAtividade)</label>
-                          <textarea
-                            rows={3}
-                            placeholder="Ex: Desistência do cliente antes do envio / Falta de estoque após expiração..."
-                            value={motivoCancelamentoInput}
-                            onChange={e => setMotivoCancelamentoInput(e.target.value)}
-                            required
-                          />
-                        </div>
-
-                        {tipoEstorno === 'TOTAL' && (
-                          <label className={styles.sizeCheckboxLabel} style={{ width: 'fit-content' }}>
-                            <input
-                              type="checkbox"
-                              checked={devolverAoEstoque}
-                              onChange={e => setDevolverAoEstoque(e.target.checked)}
-                            />
-                            Repor itens deste pedido ao estoque manualmente (somente se não expedido ou conferido)
-                          </label>
-                        )}
-
-                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '8px' }}>
-                          <button
-                            type="button"
-                            className={styles.btnSecondary}
-                            onClick={fecharModalCancelamentoEstorno}
-                            disabled={processandoEstorno}
-                          >
-                            Voltar
-                          </button>
-                          <button
-                            type="submit"
-                            className={styles.btnRefundDanger}
-                            disabled={processandoEstorno}
-                          >
-                            {processandoEstorno
-                              ? '⏳ Processando no Mercado Pago...'
-                              : tipoEstorno === 'TOTAL'
-                                ? 'Confirmar Cancelamento e Estorno Total'
-                                : 'Confirmar Estorno Parcial'}
-                          </button>
-                        </div>
-                      </form>
-                    );
-                  })()}
                 </div>
               </div>
             )}
@@ -4998,7 +4863,7 @@ export const AdminDashboard: React.FC = () => {
                         <img src={resolveImageUrl(matchedProductForOffer.images[0])} alt="" className={styles.matchThumb} />
                         <div>
                           <p className={styles.matchName}><strong>{matchedProductForOffer.name}</strong></p>
-                          <p className={styles.matchPrice}>Preço Tabela: R$ {matchedProductForOffer.originalPrice.toFixed(2)}</p>
+                          <p className={styles.matchPrice}>Preço Tabela: R$ {formatMoney(matchedProductForOffer.originalPrice)}</p>
                         </div>
                       </div>
                     ) : (
@@ -5048,7 +4913,7 @@ export const AdminDashboard: React.FC = () => {
                   />
                   {matchedProductForOffer && discountType === 'percentual' && promoValue && !isNaN(Number(promoValue)) && (
                     <small className={styles.offerDiscountPreviewText}>
-                      ✨ Preço final com {promoValue}% de desconto: R$ {(matchedProductForOffer.originalPrice * (1 - Number(promoValue) / 100)).toFixed(2)}
+                      ✨ Preço final com {promoValue}% de desconto: R$ {formatMoney(matchedProductForOffer.originalPrice * (1 - Number(promoValue) / 100))}
                     </small>
                   )}
                 </div>
@@ -5120,14 +4985,14 @@ export const AdminDashboard: React.FC = () => {
 
                   const isDesativado = categoriaInativa || prod.ativo === 0 || prod.ativo === false || (prod as any).ativoGeral === false || !temEstoqueAtivoLocal;
 
-                  const precoOri = Number(prod.originalPrice || (prod as any).preco || 0);
-                  const precoPromo = Number(prod.offerPrice || (prod as any).precoPromocional || 0);
+                  const precoOri = toSafeNumber(prod.originalPrice ?? (prod as any).preco ?? 0, 0);
+                  const precoPromo = toSafeNumber(prod.offerPrice ?? (prod as any).precoPromocional ?? 0, 0);
 
                   const temOfertaAtiva = Boolean(prod.hasOffer || (prod as any).temOferta || (precoPromo > 0 && precoPromo < precoOri));
 
                   const percentualDesc = precoOri > 0 && precoPromo > 0 && precoPromo < precoOri
                     ? Math.round(((precoOri - precoPromo) / precoOri) * 100)
-                    : Number((prod as any).discountPercent || 10);
+                    : toSafeNumber((prod as any).discountPercent ?? 10, 10);
 
                   return (
                     <div
@@ -5175,11 +5040,11 @@ export const AdminDashboard: React.FC = () => {
                         <div className={styles.priceDisplayArea}>
                           {temOfertaAtiva && precoPromo > 0 ? (
                             <div className={styles.priceContainer}>
-                              <span className={styles.oldPrice}>De R$ {precoOri.toFixed(2)}</span>
-                              <span className={styles.newPrice}>Por R$ {precoPromo.toFixed(2)}</span>
+                              <span className={styles.oldPrice}>De R$ {formatMoney(precoOri)}</span>
+                              <span className={styles.newPrice}>Por R$ {formatMoney(precoPromo)}</span>
                             </div>
                           ) : (
-                            <span className={styles.normalPrice}>R$ {precoOri.toFixed(2)}</span>
+                            <span className={styles.normalPrice}>R$ {formatMoney(precoOri)}</span>
                           )}
                         </div>
 
@@ -5377,7 +5242,7 @@ export const AdminDashboard: React.FC = () => {
                       <div className={styles.stockVariationMatrix}>
                         {Array.from(corGroupsMap.entries()).map(([corId, items]) => {
                           const corObj = coresList.find(c => c.id === corId);
-                          const colorName = items[0]?.cor?.nome || corObj?.nome || 'Padrão';
+                          const colorName = extrairTextoSeguro(items[0]?.cor?.nome || corObj?.nome, 'Padrão');
                           const colorHex = corObj?.hex || '#cccccc';
 
                           const corIsDesativada = corObj?.ativo === false || items[0]?.cor?.ativo === false || items.every((item: any) => item.ativo === false);
@@ -5414,7 +5279,7 @@ export const AdminDashboard: React.FC = () => {
                                     return ordA - ordB;
                                   })
                                   .map((item, idx) => {
-                                    const sizeName = item.tamanho?.nome || item.tamanhoId || 'Único';
+                                    const sizeName = extrairTextoSeguro(item.tamanho?.nome || item.tamanho || item.tamanhoId, 'Único');
                                     const baseEstoque = item.estoque ?? 0;
                                     const currentStockVal = getAvailableStockByColorAndSize(prod.id, colorName, sizeName, baseEstoque);
 
@@ -5575,7 +5440,8 @@ export const AdminDashboard: React.FC = () => {
                     ) : (
                       <div className={styles.stockSizesGridUX}>
                         {prod.sizes.map(sz => {
-                          const currentStockVal = getAvailableStockByColorAndSize(prod.id, 'Padrão', sz, 0);
+                          const sName = extrairTextoSeguro(sz, 'Único');
+                          const currentStockVal = getAvailableStockByColorAndSize(prod.id, 'Padrão', sName, 0);
                           let badgeClass = styles.greenStock;
                           if (currentStockVal === 0) {
                             badgeClass = styles.redStock;
@@ -5584,9 +5450,9 @@ export const AdminDashboard: React.FC = () => {
                           }
 
                           return (
-                            <div key={sz} className={styles.stockSizeCardItem}>
+                            <div key={sName} className={styles.stockSizeCardItem}>
                               <div className={styles.stockSizeCardHeader}>
-                                <span className={styles.stockSizeBadgeLabel}>{sz}</span>
+                                <span className={styles.stockSizeBadgeLabel}>{sName}</span>
                                 <span className={`${styles.stockCurrentQuantityText} ${badgeClass}`}>{currentStockVal} un</span>
                               </div>
                             </div>
@@ -5625,11 +5491,11 @@ export const AdminDashboard: React.FC = () => {
                     <tr key={mov.id}>
                       <td>{mov.date}</td>
                       <td>{products.find(p => p.id === mov.productId)?.name || 'Produto'}</td>
-                      <td>{mov.colorName}</td>
-                      <td>{mov.size}</td>
+                      <td>{extrairTextoSeguro(mov.colorName, 'Padrão')}</td>
+                      <td>{extrairTextoSeguro(mov.size, 'Único')}</td>
                       <td>{mov.type}</td>
                       <td>{mov.type === 'ENTRADA' ? `+${mov.quantity}` : `-${mov.quantity}`}</td>
-                      <td>{mov.reason}</td>
+                      <td>{extrairTextoSeguro(mov.reason, 'Manual')}</td>
                       <td>{mov.admin?.nome || 'Administrador'}</td>
                     </tr>
                   ))}
@@ -5702,11 +5568,11 @@ export const AdminDashboard: React.FC = () => {
                 <div className={styles.modalPriceBlock}>
                   {selectedProductDetails.hasOffer ? (
                     <div className={styles.modalOfferFlex}>
-                      <span className={styles.modalOldPrice}>De R$ {selectedProductDetails.originalPrice.toFixed(2)}</span>
-                      <span className={styles.modalNewPrice}>Por R$ {selectedProductDetails.offerPrice.toFixed(2)}</span>
+                      <span className={styles.modalOldPrice}>De R$ {formatMoney(selectedProductDetails.originalPrice)}</span>
+                      <span className={styles.modalNewPrice}>Por R$ {formatMoney(selectedProductDetails.offerPrice)}</span>
                     </div>
                   ) : (
-                    <span className={styles.modalNormalPrice}>R$ {selectedProductDetails.originalPrice.toFixed(2)}</span>
+                    <span className={styles.modalNormalPrice}>R$ {formatMoney(selectedProductDetails.originalPrice)}</span>
                   )}
                 </div>
 
@@ -5725,6 +5591,7 @@ export const AdminDashboard: React.FC = () => {
                         const cId = c.id || selectedProductDetails.rawSizes?.find(s => s.cor?.nome === c.nome)?.corId || null;
                         const isSelected = selectedColorForDetails === cId;
                         const corIsDesativada = c.ativo === false || coresList.find(core => core.id === cId)?.ativo === false;
+                        const nomeCorSeguro = extrairTextoSeguro(c.nome || c, 'Padrão');
 
                         return (
                           <button
@@ -5743,7 +5610,7 @@ export const AdminDashboard: React.FC = () => {
                                 style={{ backgroundColor: c.hex }}
                               />
                             )}
-                            {c.nome}
+                            {nomeCorSeguro}
                           </button>
                         );
                       })}
@@ -5772,8 +5639,8 @@ export const AdminDashboard: React.FC = () => {
                           return ordA - ordB;
                         })
                         .map((item, idx) => {
-                          const sizeName = item.tamanho?.nome || item.tamanhoId || 'Único';
-                          const colorName = item.cor?.nome || 'Padrão';
+                          const sizeName = extrairTextoSeguro(item.tamanho?.nome || item.tamanho || item.tamanhoId, 'Único');
+                          const colorName = extrairTextoSeguro(item.cor?.nome || item.cor, 'Padrão');
                           const baseEstoque = item.estoque ?? 0;
                           const qtdReal = getAvailableStockByColorAndSize(selectedProductDetails.id, colorName, sizeName, baseEstoque);
 

@@ -142,6 +142,7 @@
 
 .modeSwitch {
   display: inline-flex;
+  flex-wrap: wrap;
   border-radius: 8px;
   border: 1px solid #d7b796;
   overflow: hidden;
@@ -192,6 +193,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
 }
 
 .label {
@@ -204,6 +206,7 @@
 .select,
 .textarea {
   width: 100%;
+  min-width: 0;
   padding: 10px 12px;
   border-radius: 8px;
   border: 1px solid #d9c7b4;
@@ -230,6 +233,35 @@
 .textarea {
   min-height: 74px;
   resize: vertical;
+}
+
+.searchMatchesList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.searchMatchItem {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid #e6d7c6;
+  background-color: #fafafa;
+  color: #2c241d;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.84rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.searchMatchItemActive {
+  border-color: #b98f63;
+  background-color: #f6eadc;
 }
 
 .selectedClienteCard {
@@ -334,6 +366,7 @@
   font-size: 0.8rem;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .removeButton:hover {
@@ -404,6 +437,13 @@
   flex-direction: column;
   gap: 2px;
   font-size: 0.86rem;
+}
+
+.discountRow {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 10px;
+  align-items: end;
 }
 
 .summaryBox {
@@ -556,12 +596,73 @@
 }
 
 @media (max-width: 768px) {
+  .overlay {
+    padding: 10px;
+    align-items: center;
+  }
+
+  .modal,
+  .vendaBalcaoModal {
+    width: 100%;
+    max-width: 100%;
+    max-height: 92vh;
+    border-radius: 12px;
+  }
+
+  .header {
+    padding: 14px 16px;
+  }
+
+  .body {
+    padding: 14px 16px;
+    gap: 14px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .section {
+    padding: 14px;
+  }
+
   .grid2,
   .grid3,
   .gridAddressTop,
   .gridAddressBottom,
   .addItemRow,
-  .quickIdRow {
+  .quickIdRow,
+  .discountRow {
     grid-template-columns: 1fr;
+  }
+
+  .vendaBalcaoClienteBox,
+  .vendaBalcaoClienteLista {
+    width: 100%;
+    min-width: 0;
+    max-height: 180px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .vendaBalcaoClienteBox input,
+  .vendaBalcaoClienteBox select,
+  .vendaBalcaoModal input,
+  .vendaBalcaoModal select,
+  .vendaBalcaoModal textarea {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+    font-size: 16px;
+  }
+
+  .vendaBalcaoClienteItem {
+    width: 100%;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .footer {
+    padding: 12px 16px;
   }
 }
