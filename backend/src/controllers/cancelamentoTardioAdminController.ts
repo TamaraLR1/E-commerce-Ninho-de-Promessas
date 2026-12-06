@@ -22,8 +22,8 @@ export type AcaoFiscalBlingTipo =
 
 export interface ItemOperacaoInput {
   itemId: string;
-  quantidadeOperacao: number; // 0 até item.quantidade
-  reporEstoque?: boolean; // true SOMENTE quando aprovado na triagem / solicitado manualmente
+  quantidadeOperacao: number;
+  reporEstoque?: boolean;
   motivoEstoque?: MotivoEstoquePosVenda;
   avaliacaoObservacao?: string;
 }
@@ -62,6 +62,99 @@ function extrairAdminId(req: Request): number | null {
 
 function roundMoney(value: number): number {
   return Number(Number(value || 0).toFixed(2));
+}
+
+function montarSnapshotPedido(pedido: any) {
+  if (!pedido) return null;
+
+  return {
+    status: pedido.status,
+    subtotal: roundMoney(Number(pedido.subtotal ?? 0)),
+    valorFrete: roundMoney(Number(pedido.valorFrete ?? pedido.freteValor ?? 0)),
+    valorTotal: roundMoney(Number(pedido.valorTotal ?? pedido.total ?? 0)),
+    metodoPagamento: pedido.metodoPagamento || null,
+    mpPaymentId: pedido.mpPaymentId || null,
+    mpRefundId: pedido.mpRefundId || null,
+    codigoRastreio: pedido.codigoRastreio || null,
+    nfe: {
+      blingNfeId:
+        pedido.blingNfeId !== null && pedido.blingNfeId !== undefined
+          ? String(pedido.blingNfeId)
+          : null,
+      nfeNumero: pedido.nfeNumero || null,
+      nfeSerie: pedido.nfeSerie || null,
+      chaveAcessoNfe: pedido.chaveAcessoNfe || null,
+      nfeStatus: pedido.nfeStatus || null,
+      nfeDataAutorizacao: pedido.nfeDataAutorizacao || null,
+      nfeLinkDanfe: pedido.nfeLinkDanfe || null,
+      nfeLinkXml: pedido.nfeLinkXml || null,
+    },
+    itens: (pedido.itens || []).map((item: any) => ({
+      itemPedidoId: item.id,
+      produtoId: item.produtoId || item.produto?.id || null,
+      nomeProduto: item.produto?.nome || item.nomeProduto || 'Produto',
+      corId: item.corId || item.cor?.id || null,
+      corNome: item.cor?.nome || item.corNome || null,
+      tamanhoId: item.tamanhoId || item.tamanho?.id || null,
+      tamanhoNome: item.tamanho?.nome || item.tamanho || null,
+      quantidade: Number(item.quantidade),
+      precoUnitario: roundMoney(Number(item.precoUnitario)),
+    })),
+  };
+}
+
+async function registrarHistoricoPedidoSeguro(
+  tx: any,
+  params: {
+    pedidoId: string;
+    tipo:
+      | 'CRIACAO'
+      | 'TROCA'
+      | 'DEVOLUCAO_PARCIAL'
+      | 'DEVOLUCAO_TOTAL'
+      | 'CANCELAMENTO_PARCIAL'
+      | 'ATUALIZACAO_NFE'
+      | 'ATUALIZACAO';
+    observacao?: string | null;
+    adminId?: number | null;
+    snapshotAnterior?: any;
+    snapshotAtual: any;
+    pedidoRefNfe?: any;
+  }
+) {
+  try {
+    const nfeRef = params.pedidoRefNfe || {};
+    await tx.pedidoHistorico.create({
+      data: {
+        pedidoId: params.pedidoId,
+        tipo: params.tipo,
+        observacao: params.observacao ? String(params.observacao).slice(0, 255) : null,
+        adminId: params.adminId ?? null,
+        snapshotAnterior: params.snapshotAnterior ?? undefined,
+        snapshotAtual: params.snapshotAtual,
+        blingNfeId: nfeRef.blingNfeId ?? null,
+        nfeNumero: nfeRef.nfeNumero || null,
+        chaveAcessoNfe: nfeRef.chaveAcessoNfe || null,
+        nfeStatus: nfeRef.nfeStatus || null,
+      },
+    });
+  } catch (err) {
+    console.warn('[PedidoHistorico Pós-Venda] Aviso ao gravar histórico:', err);
+  }
+}
+
+async function enfileirarNfeSeNecessario(pedido: any, origem: string) {
+  if (!pedido || pedido.nfeStatus === 'AUTORIZADA' || pedido.chaveAcessoNfe) {
+    return;
+  }
+  try {
+    await enfileirarNfeDoPedido(pedido.id);
+  } catch (err: any) {
+    console.error(
+      `[NF-e Fila ${origem}] Falha ao enfileirar pedido ${pedido.id}:`,
+      err?.response?.data || err?.message || err
+    );
+  }
 }
 
 function normalizarPedidoRetorno(pedido: any) {
@@ -153,7 +246,7 @@ async function registrarLogAtividadeSeguro(tx: any, adminId: number | null, acao
     await tx.logAtividade.create({
       data: {
         adminId,
-        acao,
+        acao: String(acao || '').slice(0, 240),
       },
     });
   } catch (err) {
@@ -219,7 +312,6 @@ async function registrarOrientacaoFiscalBling(params: {
     return { executado: false, sucesso: true, detalhe: 'Sem ação fiscal registrada.' };
   }
 
-  // Emissão automática de nova NF-e via API só quando explicitamente solicitada
   if (acaoFiscal === 'EMITIR_NOVA_NFE' && executarAutomatico) {
     try {
       await enfileirarNfeDoPedido(pedidoId);
@@ -498,6 +590,8 @@ export const cancelamentoTardioAdminController = {
         return res.status(404).json({ message: 'Pedido não encontrado.' });
       }
 
+      const snapshotAnterior = montarSnapshotPedido(pedido);
+
       const mapaInput = new Map<string, ItemOperacaoInput>();
       for (const it of body.itens) {
         mapaInput.set(String(it.itemId), it);
@@ -534,7 +628,6 @@ export const cancelamentoTardioAdminController = {
         subtotalOperacao = roundMoney(subtotalOperacao + precoUnit * qtdOperacao);
         subtotalRestante = roundMoney(subtotalRestante + precoUnit * qtdRestante);
 
-        // Reposição estritamente manual: só ocorre quando reporEstoque === true
         const reporEstoque = qtdOperacao > 0 && cfg?.reporEstoque === true;
 
         const motivoPadrao: MotivoEstoquePosVenda =
@@ -692,7 +785,6 @@ export const cancelamentoTardioAdminController = {
         roundMoney(subtotalRestante + novoFretePedido)
       );
 
-      // Mantém status coerente sem nunca reverter para PENDENTE
       const statusAtualPedido = String(pedido.status || '');
       let novoStatusPedido: string = statusAtualPedido;
 
@@ -706,6 +798,15 @@ export const cancelamentoTardioAdminController = {
       } else if (statusAtualPedido === 'PENDENTE') {
         novoStatusPedido = operacaoTotalItens ? 'CANCELADO' : statusAtualPedido;
       }
+
+      const tipoEventoHist =
+        fluxo === 'DEVOLUCAO_POS_ENVIO'
+          ? operacaoTotalItens
+            ? 'DEVOLUCAO_TOTAL'
+            : 'DEVOLUCAO_PARCIAL'
+          : operacaoTotalItens
+            ? 'ATUALIZACAO'
+            : 'CANCELAMENTO_PARCIAL';
 
       const pedidoAtualizado = await prisma.$transaction(async (tx) => {
         const motivoClientes = await obterOuCriarMotivoEstoqueExato(
@@ -842,6 +943,16 @@ export const cancelamentoTardioAdminController = {
           },
         });
 
+        await registrarHistoricoPedidoSeguro(tx, {
+          pedidoId: atualizado.id,
+          tipo: tipoEventoHist,
+          observacao: partesObs.join(' | '),
+          adminId,
+          snapshotAnterior,
+          snapshotAtual: montarSnapshotPedido(atualizado),
+          pedidoRefNfe: pedido,
+        });
+
         await registrarLogAtividadeSeguro(
           tx,
           adminId,
@@ -926,6 +1037,7 @@ export const cancelamentoTardioAdminController = {
         return res.status(400).json({ message: 'Este pedido já está cancelado.' });
       }
 
+      const snapshotAnterior = montarSnapshotPedido(pedido);
       const statusAtualStr = String(pedido.status);
       const jaEstavaPagoOuTardio =
         statusAtualStr === 'PAGO' ||
@@ -933,6 +1045,7 @@ export const cancelamentoTardioAdminController = {
         statusAtualStr === 'EM_SEPARACAO' ||
         statusAtualStr === 'ENVIADO' ||
         statusAtualStr === 'ENTREGUE' ||
+        statusAtualStr === 'EM_TROCA' ||
         statusAtualStr === 'PAGO_APOS_EXPIRACAO';
 
       const ehEstornoParcial =
@@ -976,7 +1089,6 @@ export const cancelamentoTardioAdminController = {
         }
       }
 
-      // Reposição manual: só devolve ao estoque se devolverEstoque === true for enviado explicitamente
       const deveDevolverEstoque = Boolean(devolverEstoque === true);
 
       const novoStatusPedido = ehEstornoParcial ? ('ESTORNO_PARCIAL' as any) : 'CANCELADO';
@@ -1066,6 +1178,16 @@ export const cancelamentoTardioAdminController = {
             enderecoFiscal: true,
             historicoStatus: { orderBy: { data: 'asc' } },
           },
+        });
+
+        await registrarHistoricoPedidoSeguro(tx, {
+          pedidoId: atualizado.id,
+          tipo: ehEstornoParcial ? 'CANCELAMENTO_PARCIAL' : 'ATUALIZACAO',
+          observacao: obsHistorico,
+          adminId,
+          snapshotAnterior,
+          snapshotAtual: montarSnapshotPedido(atualizado),
+          pedidoRefNfe: pedido,
         });
 
         await registrarLogAtividadeSeguro(
@@ -1200,6 +1322,7 @@ export const cancelamentoTardioAdminController = {
         return res.status(404).json({ message: 'Pedido não encontrado.' });
       }
 
+      const snapshotAnterior = montarSnapshotPedido(pedido);
       const estoqueJaDevolvido =
         pedido.status === 'CANCELADO' &&
         verificarEstoqueJaFoiLiberadoPorExpiracao(pedido.historicoStatus);
@@ -1248,6 +1371,9 @@ export const cancelamentoTardioAdminController = {
           }
         }
 
+        const obsLiberacao =
+          'Pagamento tardio (> 48h) conferido no Mercado Pago com estoque completo; envio liberado pela administradora.';
+
         const atualizado = await tx.pedido.update({
           where: { id: pedido.id },
           data: {
@@ -1256,8 +1382,7 @@ export const cancelamentoTardioAdminController = {
             historicoStatus: {
               create: {
                 status: 'PAGO',
-                observacao:
-                  'Pagamento tardio (> 48h) conferido no Mercado Pago com estoque completo; envio liberado pela administradora.',
+                observacao: obsLiberacao,
               },
             },
           },
@@ -1275,6 +1400,16 @@ export const cancelamentoTardioAdminController = {
           },
         });
 
+        await registrarHistoricoPedidoSeguro(tx, {
+          pedidoId: atualizado.id,
+          tipo: 'ATUALIZACAO',
+          observacao: obsLiberacao,
+          adminId,
+          snapshotAnterior,
+          snapshotAtual: montarSnapshotPedido(atualizado),
+          pedidoRefNfe: pedido,
+        });
+
         await registrarLogAtividadeSeguro(
           tx,
           adminId,
@@ -1284,7 +1419,7 @@ export const cancelamentoTardioAdminController = {
         return atualizado;
       });
 
-      await enfileirarNfeDoPedido(pedidoLiberado.id);
+      await enfileirarNfeSeNecessario(pedidoLiberado, 'confirmar-apos-expiracao');
       emitirAtualizacaoPedidoSocket(pedidoLiberado);
 
       const pedidoFormatado = normalizarPedidoRetorno(pedidoLiberado);
@@ -1337,6 +1472,7 @@ export const cancelamentoTardioAdminController = {
         return res.status(400).json({ message: 'Informe os itens para ajuste do pedido.' });
       }
 
+      const snapshotAnterior = montarSnapshotPedido(pedido);
       const estoqueJaDevolvido =
         pedido.status === 'CANCELADO' &&
         verificarEstoqueJaFoiLiberadoPorExpiracao(pedido.historicoStatus);
@@ -1447,6 +1583,13 @@ export const cancelamentoTardioAdminController = {
         }
 
         const statusAposAjuste = valorEstornoFinal > 0 ? ('ESTORNO_PARCIAL' as any) : 'PAGO';
+        const obsAjuste = `Pedido ajustado após pagamento tardio (> 48h). Novo total: R$ ${novoTotal.toFixed(
+          2
+        )}${
+          valorEstornoFinal > 0
+            ? ` | Estorno parcial de R$ ${valorEstornoFinal.toFixed(2)} no Mercado Pago`
+            : ''
+        }.${motivo ? ` Obs: ${String(motivo).trim()}` : ''}`;
 
         const atualizado = await tx.pedido.update({
           where: { id: pedido.id },
@@ -1459,13 +1602,7 @@ export const cancelamentoTardioAdminController = {
             historicoStatus: {
               create: {
                 status: statusAposAjuste,
-                observacao: `Pedido ajustado após pagamento tardio (> 48h). Novo total: R$ ${novoTotal.toFixed(
-                  2
-                )}${
-                  valorEstornoFinal > 0
-                    ? ` | Estorno parcial de R$ ${valorEstornoFinal.toFixed(2)} no Mercado Pago`
-                    : ''
-                }.${motivo ? ` Obs: ${String(motivo).trim()}` : ''}`.slice(0, 190),
+                observacao: obsAjuste.slice(0, 190),
               },
             },
           },
@@ -1483,6 +1620,16 @@ export const cancelamentoTardioAdminController = {
           },
         });
 
+        await registrarHistoricoPedidoSeguro(tx, {
+          pedidoId: atualizado.id,
+          tipo: valorEstornoFinal > 0 ? 'CANCELAMENTO_PARCIAL' : 'ATUALIZACAO',
+          observacao: obsAjuste,
+          adminId,
+          snapshotAnterior,
+          snapshotAtual: montarSnapshotPedido(atualizado),
+          pedidoRefNfe: pedido,
+        });
+
         await registrarLogAtividadeSeguro(
           tx,
           adminId,
@@ -1494,7 +1641,7 @@ export const cancelamentoTardioAdminController = {
         return atualizado;
       });
 
-      await enfileirarNfeDoPedido(pedidoAjustado.id);
+      await enfileirarNfeSeNecessario(pedidoAjustado, 'ajustar-itens');
       emitirAtualizacaoPedidoSocket(pedidoAjustado);
 
       const pedidoFormatado = normalizarPedidoRetorno(pedidoAjustado);
@@ -1520,7 +1667,6 @@ export const cancelamentoTardioAdminController = {
     }
   },
 
-  // Mantidos por compatibilidade com rotas legadas
   async auditarPagamentoTardio(req: Request, res: Response) {
     try {
       const pedidoId = String(req.params.id);

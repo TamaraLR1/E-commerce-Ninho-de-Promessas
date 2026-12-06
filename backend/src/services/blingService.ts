@@ -53,12 +53,30 @@ function validarCpf(cpf: string): boolean {
   return resto === parseInt(limpo.substring(10, 11), 10);
 }
 
-export function validarPreRequisitosFiscais(pedido: any): string | null {
+export function validarPreRequisitosFiscais(
+  pedido: any,
+  opcoes?: { permitirPosEntregaTroca?: boolean }
+): string | null {
   if (!pedido) return 'Pedido não encontrado para emissão de NF-e.';
 
-  const statusAptos = ['PAGO', 'ESTORNO_PARCIAL', 'PAGO_APOS_EXPIRACAO'];
+  const ehFluxoTroca =
+    Boolean(opcoes?.permitirPosEntregaTroca) ||
+    pedido.nfeStatus === 'PENDENTE_NOVA_EMISSAO_TROCA';
+
+  const statusAptos = ehFluxoTroca
+    ? [
+        'PAGO',
+        'ESTORNO_PARCIAL',
+        'PAGO_APOS_EXPIRACAO',
+        'ENVIADO',
+        'ENTREGUE',
+        'EM_TROCA',
+        'EM_SEPARACAO',
+      ]
+    : ['PAGO', 'ESTORNO_PARCIAL', 'PAGO_APOS_EXPIRACAO'];
+
   if (!statusAptos.includes(String(pedido.status || ''))) {
-    return `Pedido com status "${pedido.status}" não está apto para emissão de NF-e (exige PAGO, ESTORNO_PARCIAL ou PAGO_APOS_EXPIRACAO com itens restantes).`;
+    return `Pedido com status "${pedido.status}" não está apto para emissão de NF-e.`;
   }
 
   const documento = limparDocumento(pedido.clienteCpf || '');
@@ -120,6 +138,7 @@ function emitirEventoSocketNotaFiscal(pedido: any) {
     nfeSerie: pedido.nfeSerie || null,
     chaveAcessoNfe: pedido.chaveAcessoNfe || null,
     nfeStatus: pedido.nfeStatus || null,
+    nfeDataAutorizacao: pedido.nfeDataAutorizacao || null,
     nfeLinkDanfe: pedido.nfeLinkDanfe || null,
     nfeLinkXml: pedido.nfeLinkXml || null,
     nfeErroMensagem: pedido.nfeErroMensagem || null,
@@ -231,6 +250,113 @@ function montarContatoBling(pedido: any, end: any) {
   return contatoPayload;
 }
 
+function gerarChaveItemVariacao(item: any): string {
+  const prodId = String(item.produtoId || '');
+  const corId = item.corId ? String(item.corId) : '';
+  const tamId = item.tamanhoId ? String(item.tamanhoId) : '';
+  return `${prodId}::${corId}::${tamId}`;
+}
+
+/**
+ * Compara o último snapshot de TROCA no PedidoHistorico para identificar
+ * apenas os itens novos/acrescentados na troca quando já existia uma NF-e anterior
+ * autorizada (mantendo de fora itens originais que permaneceram com o cliente).
+ */
+async function resolverItensParaEmissaoNfe(pedido: any): Promise<{
+  itensParaEmitir: any[];
+  ehNotaComplementarTroca: boolean;
+  chaveNfeAnteriorRef?: string;
+  numeroNfeAnteriorRef?: string;
+  historicoTrocaId?: string;
+}> {
+  const ultimoEventoTroca = await prisma.pedidoHistorico.findFirst({
+    where: {
+      pedidoId: pedido.id,
+      tipo: 'TROCA',
+    },
+    orderBy: { createdAt: 'desc' },
+  });
+
+  if (!ultimoEventoTroca || !ultimoEventoTroca.snapshotAnterior) {
+    return {
+      itensParaEmitir: pedido.itens,
+      ehNotaComplementarTroca: false,
+    };
+  }
+
+  const snapAnterior: any = ultimoEventoTroca.snapshotAnterior;
+  const nfeAnteriorSnap = snapAnterior?.nfe || {};
+
+  const chaveAnterior = String(
+    ultimoEventoTroca.chaveAcessoNfe || nfeAnteriorSnap.chaveAcessoNfe || ''
+  ).trim();
+  const numeroAnterior = String(
+    ultimoEventoTroca.nfeNumero || nfeAnteriorSnap.nfeNumero || ''
+  ).trim();
+  const statusNfeAnterior = String(
+    ultimoEventoTroca.nfeStatus || nfeAnteriorSnap.nfeStatus || ''
+  ).trim();
+
+  const houveNfeAnteriorValida =
+    Boolean(chaveAnterior || numeroAnterior) && statusNfeAnterior !== 'CANCELADA';
+
+  if (!houveNfeAnteriorValida) {
+    return {
+      itensParaEmitir: pedido.itens,
+      ehNotaComplementarTroca: false,
+      historicoTrocaId: ultimoEventoTroca.id,
+    };
+  }
+
+  const itensAnteriores: any[] = Array.isArray(snapAnterior?.itens)
+    ? snapAnterior.itens
+    : [];
+
+  const qtdAnteriorPorChave = new Map<string, number>();
+  for (const itAnt of itensAnteriores) {
+    const chave = gerarChaveItemVariacao(itAnt);
+    qtdAnteriorPorChave.set(
+      chave,
+      (qtdAnteriorPorChave.get(chave) || 0) + Number(itAnt.quantidade || 0)
+    );
+  }
+
+  const itensSomenteNovos: any[] = [];
+  for (const itAtual of pedido.itens || []) {
+    const chave = gerarChaveItemVariacao(itAtual);
+    const qtdJaFaturadaAntes = qtdAnteriorPorChave.get(chave) || 0;
+    const qtdAtual = Number(itAtual.quantidade || 0);
+    const qtdExcedenteNova = qtdAtual - qtdJaFaturadaAntes;
+
+    if (qtdJaFaturadaAntes > 0) {
+      qtdAnteriorPorChave.set(chave, Math.max(0, qtdJaFaturadaAntes - qtdAtual));
+    }
+
+    if (qtdExcedenteNova > 0) {
+      itensSomenteNovos.push({
+        ...itAtual,
+        quantidade: qtdExcedenteNova,
+      });
+    }
+  }
+
+  if (itensSomenteNovos.length > 0) {
+    return {
+      itensParaEmitir: itensSomenteNovos,
+      ehNotaComplementarTroca: true,
+      chaveNfeAnteriorRef: chaveAnterior || undefined,
+      numeroNfeAnteriorRef: numeroAnterior || undefined,
+      historicoTrocaId: ultimoEventoTroca.id,
+    };
+  }
+
+  return {
+    itensParaEmitir: pedido.itens,
+    ehNotaComplementarTroca: false,
+    historicoTrocaId: ultimoEventoTroca.id,
+  };
+}
+
 export async function trocarCodePorToken(code: string) {
   const params = new URLSearchParams();
   params.append('grant_type', 'authorization_code');
@@ -323,6 +449,17 @@ export async function getValidBlingToken(): Promise<string> {
   return refreshPromise;
 }
 
+function extrairDataAutorizacaoBling(nfeData: any): Date | null {
+  const raw =
+    nfeData?.dataAutorizacao ||
+    nfeData?.dataEmissao ||
+    nfeData?.dataOperacao ||
+    null;
+  if (!raw) return null;
+  const parsed = new Date(raw);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
 export async function sincronizarNfeNoPedido(
   pedidoId: string,
   blingNfeId: bigint | number | string
@@ -332,6 +469,14 @@ export async function sincronizarNfeNoPedido(
     Authorization: `Bearer ${token}`,
     Accept: 'application/json',
   };
+
+  const pedidoAtual = await prisma.pedido.findUnique({
+    where: { id: pedidoId },
+    select: {
+      nfeDataAutorizacao: true,
+      chaveAcessoNfe: true,
+    },
+  });
 
   const detailRes = await executarComRetryBling(() =>
     axios.get(`${BLING_API_URL}/nfe/${blingNfeId}`, { headers })
@@ -349,13 +494,24 @@ export async function sincronizarNfeNoPedido(
     nfeStatus = 'REJEITADA';
   }
 
+  const chaveAutorizada = nfeStatus === 'CANCELADA' ? null : (nfeData?.chaveAcesso || null);
+  const dataAutorizacaoFinal =
+    nfeStatus === 'AUTORIZADA' && chaveAutorizada
+      ? pedidoAtual?.nfeDataAutorizacao ||
+        extrairDataAutorizacaoBling(nfeData) ||
+        new Date()
+      : nfeStatus === 'CANCELADA'
+        ? null
+        : (pedidoAtual?.nfeDataAutorizacao ?? null);
+
   const atualizado = await prisma.pedido.update({
     where: { id: pedidoId },
     data: {
       blingNfeId: BigInt(blingNfeId),
       nfeNumero: nfeData?.numero ? String(nfeData.numero) : null,
       nfeSerie: nfeData?.serie ? String(nfeData.serie) : null,
-      chaveAcessoNfe: nfeStatus === 'CANCELADA' ? null : (nfeData?.chaveAcesso || null),
+      chaveAcessoNfe: chaveAutorizada,
+      nfeDataAutorizacao: dataAutorizacaoFinal,
       nfeLinkDanfe: nfeStatus === 'CANCELADA' ? null : (nfeData?.linkDanfe || null),
       nfeLinkXml: nfeStatus === 'CANCELADA' ? null : xmlUrl,
       nfeStatus,
@@ -370,10 +526,6 @@ export async function sincronizarNfeNoPedido(
   return atualizado;
 }
 
-/**
- * A API v3 da Bling não possui endpoint de cancelamento automático para NF-e de produto.
- * Sincroniza o status na Bling caso já tenha sido cancelada manualmente no painel.
- */
 export async function cancelarNfeNoBling(pedidoId: string, _motivo?: string) {
   const pedido = await prisma.pedido.findUnique({
     where: { id: pedidoId },
@@ -398,10 +550,6 @@ export async function cancelarNfeNoBling(pedidoId: string, _motivo?: string) {
   );
 }
 
-/**
- * Limpa referência de NF-e anterior (ex.: quando cancelada dentro de 24h na Bling)
- * para permitir emitir uma nova NF-e com os itens restantes do pedido.
- */
 export async function resetarNfeParaNovaEmissao(pedidoId: string) {
   const atualizado = await prisma.pedido.update({
     where: { id: pedidoId },
@@ -410,6 +558,7 @@ export async function resetarNfeParaNovaEmissao(pedidoId: string) {
       nfeNumero: null,
       nfeSerie: null,
       chaveAcessoNfe: null,
+      nfeDataAutorizacao: null,
       nfeLinkDanfe: null,
       nfeLinkXml: null,
       nfeStatus: null,
@@ -421,10 +570,6 @@ export async function resetarNfeParaNovaEmissao(pedidoId: string) {
   return atualizado;
 }
 
-/**
- * Cria e envia uma NF-e de Devolução (Parcial ou Total · Entrada · finalidade 4)
- * na Bling API v3 referenciando a NF-e original do pedido.
- */
 export async function gerarNfeDevolucaoNoBling(
   pedidoId: string,
   params: {
@@ -462,6 +607,26 @@ export async function gerarNfeDevolucaoNoBling(
   const end = pedido.enderecoFiscal || pedido.endereco;
   if (!end) {
     throw new Error('Endereço do pedido ausente para gerar NF-e de devolução.');
+  }
+
+  let chaveReferencia = pedido.chaveAcessoNfe ? String(pedido.chaveAcessoNfe).trim() : '';
+  let numeroNfeReferencia = pedido.nfeNumero ? String(pedido.nfeNumero).trim() : '';
+
+  if (!chaveReferencia || !numeroNfeReferencia) {
+    const ultimoHistoricoComNfe = await prisma.pedidoHistorico.findFirst({
+      where: {
+        pedidoId: pedido.id,
+        OR: [{ chaveAcessoNfe: { not: null } }, { nfeNumero: { not: null } }],
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    if (!chaveReferencia && ultimoHistoricoComNfe?.chaveAcessoNfe) {
+      chaveReferencia = String(ultimoHistoricoComNfe.chaveAcessoNfe).trim();
+    }
+    if (!numeroNfeReferencia && ultimoHistoricoComNfe?.nfeNumero) {
+      numeroNfeReferencia = String(ultimoHistoricoComNfe.nfeNumero).trim();
+    }
   }
 
   const itensOrigemMap = new Map<string, any>();
@@ -517,13 +682,13 @@ export async function gerarNfeDevolucaoNoBling(
       : {}),
     contato: contatoPayload,
     itens: itensDevolucaoPayload,
-    ...(pedido.chaveAcessoNfe
+    ...(chaveReferencia
       ? {
-          notasReferenciadas: [{ chaveAcesso: String(pedido.chaveAcessoNfe).trim() }],
+          notasReferenciadas: [{ chaveAcesso: chaveReferencia }],
         }
       : {}),
     observacoes: `Devolução ${params.tipo === 'TOTAL' ? 'total' : 'parcial'} do pedido #${refPedido}${
-      pedido.nfeNumero ? ` (NF-e #${pedido.nfeNumero})` : ''
+      numeroNfeReferencia ? ` (NF-e #${numeroNfeReferencia})` : ''
     }. Motivo: ${params.motivo}`.slice(0, 300),
   };
 
@@ -557,6 +722,7 @@ export async function enfileirarNfeDoPedido(pedidoId: string) {
       blingNfeId: true,
       nfeNumero: true,
       nfeSerie: true,
+      nfeDataAutorizacao: true,
       nfeLinkDanfe: true,
       nfeLinkXml: true,
       nfeErroMensagem: true,
@@ -575,7 +741,9 @@ export async function enfileirarNfeDoPedido(pedidoId: string) {
     return { jaEmitida: false, enfileirada: false, pedido };
   }
 
-  const limparIdAntigo = pedido.nfeStatus === 'CANCELADA';
+  const limparIdAntigo =
+    pedido.nfeStatus === 'CANCELADA' ||
+    pedido.nfeStatus === 'PENDENTE_NOVA_EMISSAO_TROCA';
 
   const atualizado = await prisma.pedido.update({
     where: { id: pedidoId },
@@ -586,6 +754,7 @@ export async function enfileirarNfeDoPedido(pedidoId: string) {
             nfeNumero: null,
             nfeSerie: null,
             chaveAcessoNfe: null,
+            nfeDataAutorizacao: null,
             nfeLinkDanfe: null,
             nfeLinkXml: null,
           }
@@ -675,7 +844,14 @@ export async function emitirNfeDoPedido(pedidoId: string) {
     };
   }
 
-  const erroPreRequisito = validarPreRequisitosFiscais(pedido);
+  const resolucaoItens = await resolverItensParaEmissaoNfe(pedido);
+  const temHistoricoTroca = Boolean(
+    resolucaoItens.ehNotaComplementarTroca || resolucaoItens.historicoTrocaId
+  );
+
+  const erroPreRequisito = validarPreRequisitosFiscais(pedido, {
+    permitirPosEntregaTroca: temHistoricoTroca,
+  });
   if (erroPreRequisito) {
     throw new Error(erroPreRequisito);
   }
@@ -687,7 +863,11 @@ export async function emitirNfeDoPedido(pedidoId: string) {
     Accept: 'application/json',
   };
 
-  let blingNfeId = pedido.nfeStatus === 'CANCELADA' ? null : pedido.blingNfeId;
+  let blingNfeId =
+    pedido.nfeStatus === 'CANCELADA' ||
+    pedido.nfeStatus === 'PENDENTE_NOVA_EMISSAO_TROCA'
+      ? null
+      : pedido.blingNfeId;
 
   if (!blingNfeId) {
     const end = (pedido.enderecoFiscal || pedido.endereco)!;
@@ -708,7 +888,7 @@ export async function emitirNfeDoPedido(pedidoId: string) {
 
     let somaItens = 0;
 
-    const itensPayload = pedido.itens.map((item) => {
+    const itensPayload = resolucaoItens.itensParaEmitir.map((item) => {
       const partesVariacao: string[] = [];
       if (item.cor?.nome) partesVariacao.push(`Cor: ${item.cor.nome}`);
       if (item.tamanho?.nome) partesVariacao.push(`Tam: ${item.tamanho.nome}`);
@@ -736,16 +916,30 @@ export async function emitirNfeDoPedido(pedidoId: string) {
       };
     });
 
-    const freteNum = Number(pedido.valorFrete || 0);
-    const totalNum = Number(pedido.valorTotal || 0);
-    const descontoCalculado = Math.max(
-      0,
-      Number((somaItens + freteNum - totalNum).toFixed(2))
-    );
+    const refBasePedido = String(pedido.numeroPedido || pedido.id.slice(0, 8));
+    const numeroPedidoLojaFinal = resolucaoItens.ehNotaComplementarTroca
+      ? `${refBasePedido}-TR-${String(resolucaoItens.historicoTrocaId || Date.now()).slice(0, 6)}`
+      : refBasePedido;
 
-    const nfePayload = {
+    const freteNum = resolucaoItens.ehNotaComplementarTroca
+      ? 0
+      : Number(pedido.valorFrete || 0);
+    const totalNum = Number(pedido.valorTotal || 0);
+    const descontoCalculado = resolucaoItens.ehNotaComplementarTroca
+      ? 0
+      : Math.max(0, Number((somaItens + freteNum - totalNum).toFixed(2)));
+
+    const obsTroca = resolucaoItens.ehNotaComplementarTroca
+      ? `Saída referente à troca do pedido #${refBasePedido}${
+          resolucaoItens.numeroNfeAnteriorRef
+            ? ` (NF-e original #${resolucaoItens.numeroNfeAnteriorRef})`
+            : ''
+        }.`
+      : undefined;
+
+    const nfePayload: Record<string, any> = {
       tipo: 1,
-      numeroPedidoLoja: String(pedido.numeroPedido || pedido.id.slice(0, 8)),
+      numeroPedidoLoja: numeroPedidoLojaFinal,
       dataOperacao: new Date().toISOString().replace('T', ' ').slice(0, 19),
       finalidade: 1,
       ...(naturezaOperacaoId
@@ -753,6 +947,12 @@ export async function emitirNfeDoPedido(pedidoId: string) {
         : {}),
       contato: contatoPayload,
       itens: itensPayload,
+      ...(resolucaoItens.chaveNfeAnteriorRef
+        ? {
+            notasReferenciadas: [{ chaveAcesso: resolucaoItens.chaveNfeAnteriorRef }],
+          }
+        : {}),
+      ...(obsTroca ? { observacoes: obsTroca.slice(0, 300) } : {}),
       transporte: {
         fretePorConta: 0,
         frete: freteNum,

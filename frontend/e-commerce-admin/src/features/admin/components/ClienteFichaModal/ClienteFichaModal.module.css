@@ -408,6 +408,13 @@
   background-color: #ffffff;
 }
 
+.fichaSubBadge {
+  margin-top: 4px;
+  font-size: 0.72rem;
+  color: #8f7254;
+  font-weight: 600;
+}
+
 .fichaErrorBox {
   background-color: #fef2f2;
   color: #991b1b;
@@ -796,6 +803,87 @@
   font-weight: 700;
   color: #0f172a;
   margin-top: 4px;
+}
+
+.snapshotLista {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.snapshotCard {
+  background-color: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+
+.snapshotCardHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.snapshotTipoBadge {
+  background-color: #faf6f1;
+  color: #8f7254;
+  border: 1px solid #d7b796;
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.snapshotNfeTag {
+  font-size: 0.75rem;
+  color: #334155;
+  background-color: #f1f5f9;
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+
+.snapshotObs {
+  margin: 8px 0 0 0;
+  font-size: 0.82rem;
+  color: #475569;
+  overflow-wrap: anywhere;
+}
+
+.snapshotComparativoGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.snapshotBox {
+  background-color: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  border-radius: 6px;
+  padding: 10px;
+  font-size: 0.8rem;
+}
+
+.snapshotTitulo {
+  font-weight: 700;
+  color: #0f172a;
+  margin-bottom: 4px;
+}
+
+.snapshotMetaLinha {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: #334155;
+  margin-bottom: 6px;
+}
+
+.snapshotItensLista {
+  margin: 0;
+  padding-left: 16px;
+  color: #475569;
 }
 
 .pedidoHistoricoList {

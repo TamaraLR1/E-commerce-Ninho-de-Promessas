@@ -33,6 +33,117 @@ const FRONTEND_URL = (
   'https://ninho.tamaralr.com.br'
 ).replace(/\/+$/, '');
 
+const STATUS_PEDIDO_VALIDOS = [
+  'PENDENTE',
+  'PAGO',
+  'ESTORNO_PARCIAL',
+  'PAGO_APOS_EXPIRACAO',
+  'EM_SEPARACAO',
+  'RECUSADO',
+  'CANCELADO',
+  'ENVIADO',
+  'ENTREGUE',
+  'EM_TROCA',
+] as const;
+
+type TipoEventoHistorico =
+  | 'CRIACAO'
+  | 'TROCA'
+  | 'DEVOLUCAO_PARCIAL'
+  | 'DEVOLUCAO_TOTAL'
+  | 'CANCELAMENTO_PARCIAL'
+  | 'ATUALIZACAO_NFE'
+  | 'ATUALIZACAO';
+
+function montarSnapshotPedido(pedido: any) {
+  if (!pedido) return null;
+
+  return {
+    status: pedido.status,
+    subtotal: Number(pedido.subtotal ?? 0),
+    valorFrete: Number(pedido.valorFrete ?? pedido.freteValor ?? 0),
+    valorTotal: Number(pedido.valorTotal ?? pedido.total ?? 0),
+    metodoPagamento: pedido.metodoPagamento || null,
+    mpPaymentId: pedido.mpPaymentId || null,
+    mpRefundId: pedido.mpRefundId || null,
+    codigoRastreio: pedido.codigoRastreio || null,
+    nfe: {
+      blingNfeId:
+        pedido.blingNfeId !== null && pedido.blingNfeId !== undefined
+          ? String(pedido.blingNfeId)
+          : null,
+      nfeNumero: pedido.nfeNumero || null,
+      nfeSerie: pedido.nfeSerie || null,
+      chaveAcessoNfe: pedido.chaveAcessoNfe || null,
+      nfeStatus: pedido.nfeStatus || null,
+      nfeDataAutorizacao: pedido.nfeDataAutorizacao || null,
+      nfeLinkDanfe: pedido.nfeLinkDanfe || null,
+      nfeLinkXml: pedido.nfeLinkXml || null,
+    },
+    itens: (pedido.itens || []).map((item: any) => ({
+      itemPedidoId: item.id,
+      produtoId: item.produtoId || item.produto?.id || null,
+      nomeProduto: item.produto?.nome || item.nomeProduto || 'Produto',
+      corId: item.corId || item.cor?.id || null,
+      corNome: item.cor?.nome || item.corNome || null,
+      tamanhoId: item.tamanhoId || item.tamanho?.id || null,
+      tamanhoNome: item.tamanho?.nome || item.tamanho || null,
+      quantidade: Number(item.quantidade),
+      precoUnitario: Number(item.precoUnitario),
+    })),
+  };
+}
+
+function formatarHistoricoPedidoItem(registro: any) {
+  if (!registro) return null;
+  return {
+    id: registro.id,
+    pedidoId: registro.pedidoId,
+    tipo: registro.tipo,
+    observacao: registro.observacao || null,
+    adminId: registro.adminId ?? null,
+    snapshotAnterior: registro.snapshotAnterior ?? null,
+    snapshotAtual: registro.snapshotAtual ?? null,
+    blingNfeId:
+      registro.blingNfeId !== null && registro.blingNfeId !== undefined
+        ? String(registro.blingNfeId)
+        : null,
+    nfeNumero: registro.nfeNumero || null,
+    chaveAcessoNfe: registro.chaveAcessoNfe || null,
+    nfeStatus: registro.nfeStatus || null,
+    createdAt: registro.createdAt,
+  };
+}
+
+async function registrarHistoricoPedido(
+  txOrPrisma: any,
+  params: {
+    pedidoId: string;
+    tipo: TipoEventoHistorico;
+    observacao?: string | null;
+    adminId?: number | null;
+    snapshotAnterior?: any;
+    snapshotAtual: any;
+    pedidoRefNfe?: any;
+  }
+) {
+  const nfeRef = params.pedidoRefNfe || {};
+  return txOrPrisma.pedidoHistorico.create({
+    data: {
+      pedidoId: params.pedidoId,
+      tipo: params.tipo,
+      observacao: params.observacao ? String(params.observacao).slice(0, 255) : null,
+      adminId: params.adminId ?? null,
+      snapshotAnterior: params.snapshotAnterior ?? undefined,
+      snapshotAtual: params.snapshotAtual,
+      blingNfeId: nfeRef.blingNfeId ?? null,
+      nfeNumero: nfeRef.nfeNumero || null,
+      chaveAcessoNfe: nfeRef.chaveAcessoNfe || null,
+      nfeStatus: nfeRef.nfeStatus || null,
+    },
+  });
+}
+
 function normalizarTipoEndereco(tipo?: string | null): 'FISCAL' | 'ENTREGA' | 'AMBOS' {
   const upper = String(tipo || '').trim().toUpperCase();
   if (upper === 'FISCAL') return 'FISCAL';
@@ -86,7 +197,7 @@ async function registrarLogAdminSeguro(
 
     await prisma.logAtividade.create({
       data: {
-        acao: `${acao}: ${detalhes}`,
+        acao: `${acao}: ${detalhes}`.slice(0, 240),
         adminId,
       },
     });
@@ -176,10 +287,6 @@ function valorCaractereCnpjMp(char: string): number {
   return 0;
 }
 
-/**
- * Preserva o documento original no pedido/NF-e, mas gera CPF (11 dígitos) ou
- * CNPJ numérico (14 dígitos) para o campo identification do Mercado Pago.
- */
 function resolverIdentificacaoMercadoPago(
   isCnpj: boolean,
   documentoBruto: string
@@ -365,7 +472,15 @@ export const pedidoController = {
       if (pedidoParaRefazerId) {
         const pedidoExistente = await prisma.pedido.findFirst({
           where: { id: String(pedidoParaRefazerId), userId: userId ? Number(userId) : undefined },
-          include: { itens: true },
+          include: {
+            itens: {
+              include: {
+                cor: true,
+                tamanho: true,
+                produto: true,
+              },
+            },
+          },
         });
 
         if (!pedidoExistente) {
@@ -438,6 +553,8 @@ export const pedidoController = {
               ? `Pagamento recusado pelo Mercado Pago (${mpStatusDetail || 'sem detalhe'}).`
               : 'Novo código PIX gerado no Checkout.';
 
+        const snapshotAnteriorRefazer = montarSnapshotPedido(pedidoExistente);
+
         const pedidoAtualizado = await prisma.pedido.update({
           where: { id: pedidoExistente.id },
           data: {
@@ -459,11 +576,27 @@ export const pedidoController = {
             },
           },
           include: {
-            itens: true,
+            itens: {
+              include: {
+                cor: true,
+                tamanho: true,
+                produto: true,
+              },
+            },
             historicoStatus: { orderBy: { data: 'asc' } },
+            historicoPedido: { orderBy: { createdAt: 'desc' } },
             endereco: true,
             enderecoFiscal: true,
           },
+        });
+
+        await registrarHistoricoPedido(prisma, {
+          pedidoId: pedidoAtualizado.id,
+          tipo: 'ATUALIZACAO',
+          observacao: observacaoRefazer,
+          snapshotAnterior: snapshotAnteriorRefazer,
+          snapshotAtual: montarSnapshotPedido(pedidoAtualizado),
+          pedidoRefNfe: pedidoAtualizado,
         });
 
         if (statusMapeado === 'PAGO' && pedidoExistente.status !== 'PAGO') {
@@ -654,7 +787,13 @@ export const pedidoController = {
             },
           },
           include: {
-            itens: true,
+            itens: {
+              include: {
+                cor: true,
+                tamanho: true,
+                produto: true,
+              },
+            },
             endereco: true,
             enderecoFiscal: true,
             historicoStatus: {
@@ -663,7 +802,31 @@ export const pedidoController = {
           },
         });
 
-        return pedidoCriado;
+        await registrarHistoricoPedido(tx, {
+          pedidoId: pedidoCriado.id,
+          tipo: 'CRIACAO',
+          observacao: 'Pedido criado no checkout.',
+          snapshotAnterior: null,
+          snapshotAtual: montarSnapshotPedido(pedidoCriado),
+          pedidoRefNfe: pedidoCriado,
+        });
+
+        return tx.pedido.findUniqueOrThrow({
+          where: { id: pedidoCriado.id },
+          include: {
+            itens: {
+              include: {
+                cor: true,
+                tamanho: true,
+                produto: true,
+              },
+            },
+            endereco: true,
+            enderecoFiscal: true,
+            historicoStatus: { orderBy: { data: 'asc' } },
+            historicoPedido: { orderBy: { createdAt: 'desc' } },
+          },
+        });
       });
 
       const io = getIO();
@@ -679,6 +842,7 @@ export const pedidoController = {
         pedido: {
           ...novoPedido,
           ...formatarPedidoFiscal(novoPedido),
+          historicoPedido: (novoPedido.historicoPedido || []).map(formatarHistoricoPedidoItem),
         },
       });
     } catch (error: any) {
@@ -693,6 +857,7 @@ export const pedidoController = {
   // 0.1 Bloco 2 — Registrar Compra no Balcão / WhatsApp pelo Admin (Tarefa 2)
   async criarPedidoBalcao(req: Request, res: Response) {
     try {
+      const adminIdRequest = obterAdminIdRequest(req);
       const {
         clienteId,
         cadastroRapido,
@@ -701,7 +866,7 @@ export const pedidoController = {
         valorFrete,
         servicoFrete,
         retiradaNoBalcao,
-        formaPagamentoBalcao, // 'PAGO_BALCAO' | 'PIX_MP' | 'LINK_MP'
+        formaPagamentoBalcao,
         observacaoBalcao,
         enderecoEntrega,
         enderecoCliente,
@@ -1101,7 +1266,7 @@ export const pedidoController = {
             ? `Venda no balcão/WhatsApp confirmada como PAGA.${observacaoBalcao ? ` Obs: ${observacaoBalcao}` : ''}`
             : `Venda no balcão/WhatsApp criada aguardando pagamento (${formaPgto}).${observacaoBalcao ? ` Obs: ${observacaoBalcao}` : ''}`;
 
-        return tx.pedido.create({
+        const criadoBalcao = await tx.pedido.create({
           data: {
             subtotal: Number(subtotalCalculado.toFixed(2)),
             valorFrete: freteFinal,
@@ -1152,6 +1317,33 @@ export const pedidoController = {
             endereco: true,
             enderecoFiscal: true,
             historicoStatus: { orderBy: { data: 'asc' } },
+          },
+        });
+
+        await registrarHistoricoPedido(tx, {
+          pedidoId: criadoBalcao.id,
+          tipo: 'CRIACAO',
+          observacao: obsHistorico,
+          adminId: adminIdRequest,
+          snapshotAnterior: null,
+          snapshotAtual: montarSnapshotPedido(criadoBalcao),
+          pedidoRefNfe: criadoBalcao,
+        });
+
+        return tx.pedido.findUniqueOrThrow({
+          where: { id: criadoBalcao.id },
+          include: {
+            itens: {
+              include: {
+                produto: { include: { imagens: true } },
+                cor: true,
+                tamanho: true,
+              },
+            },
+            endereco: true,
+            enderecoFiscal: true,
+            historicoStatus: { orderBy: { data: 'asc' } },
+            historicoPedido: { orderBy: { createdAt: 'desc' } },
           },
         });
       });
@@ -1269,6 +1461,7 @@ export const pedidoController = {
         pedido: {
           ...pedidoCriado,
           ...formatarPedidoFiscal(pedidoCriado),
+          historicoPedido: (pedidoCriado.historicoPedido || []).map(formatarHistoricoPedidoItem),
           mpPaymentId: mpPaymentIdGerado || pedidoCriado.mpPaymentId,
           qrCodePix,
           qrCodeBase64Pix,
@@ -1302,7 +1495,7 @@ export const pedidoController = {
     }
   },
 
-  // 0.2 Bloco 4 — Registrar Troca de Peças / Variações no Pedido (Tarefa 6)
+  // 0.2 Bloco 4 — Registrar Troca de Peças / Variações no Pedido (com Snapshot no PedidoHistorico)
   async registrarTrocaPedido(req: Request, res: Response) {
     try {
       const id = String(req.params.id);
@@ -1335,6 +1528,7 @@ export const pedidoController = {
         gerarLinkPagamento,
         acaoFiscalBling,
         motivoGeral,
+        prepararNovaNfeSaida,
       } = req.body;
 
       const listaDevolvidosNormalizada =
@@ -1395,6 +1589,7 @@ export const pedidoController = {
           endereco: true,
           enderecoFiscal: true,
           historicoStatus: { orderBy: { data: 'asc' } },
+          historicoPedido: { orderBy: { createdAt: 'desc' } },
         },
       });
 
@@ -1407,6 +1602,25 @@ export const pedidoController = {
           message: `Não é possível registrar troca para um pedido com status ${pedidoAtual.status}.`,
         });
       }
+
+      if (!pedidoAtual.historicoPedido || pedidoAtual.historicoPedido.length === 0) {
+        await registrarHistoricoPedido(prisma, {
+          pedidoId: pedidoAtual.id,
+          tipo: 'CRIACAO',
+          observacao: 'Snapshot base registrado automaticamente antes da primeira troca.',
+          snapshotAnterior: null,
+          snapshotAtual: montarSnapshotPedido(pedidoAtual),
+          pedidoRefNfe: pedidoAtual,
+        });
+      }
+
+      const snapshotAnteriorTroca = montarSnapshotPedido(pedidoAtual);
+      const dadosNfeAntesDaTroca = {
+        blingNfeId: pedidoAtual.blingNfeId,
+        nfeNumero: pedidoAtual.nfeNumero,
+        chaveAcessoNfe: pedidoAtual.chaveAcessoNfe,
+        nfeStatus: pedidoAtual.nfeStatus,
+      };
 
       const devolucoesResolvidas: Array<{
         itemOriginal: any;
@@ -1527,6 +1741,13 @@ export const pedidoController = {
           });
         }
       }
+
+      const tinhaNfeAnterior = Boolean(
+        pedidoAtual.blingNfeId || pedidoAtual.nfeNumero || pedidoAtual.chaveAcessoNfe
+      );
+
+      const deveLiberarNovaNfeSaida =
+        tinhaNfeAnterior && prepararNovaNfeSaida !== false;
 
       const resumoLogs: string[] = [];
 
@@ -1724,12 +1945,25 @@ export const pedidoController = {
           .replace(/[^\x20-\x7EÀ-ÿ]/g, '')
           .slice(0, 120);
 
-        return tx.pedido.update({
+        const atualizado = await tx.pedido.update({
           where: { id: pedidoAtual.id },
           data: {
             subtotal: novoSubtotal,
             valorTotal: novoValorTotal,
             ...(mpRefundIdGerado ? { mpRefundId: mpRefundIdGerado } : {}),
+            ...(deveLiberarNovaNfeSaida
+              ? {
+                  blingNfeId: null,
+                  nfeNumero: null,
+                  nfeSerie: null,
+                  chaveAcessoNfe: null,
+                  nfeDataAutorizacao: null,
+                  nfeStatus: 'PENDENTE_NOVA_EMISSAO_TROCA',
+                  nfeLinkDanfe: null,
+                  nfeLinkXml: null,
+                  nfeErroMensagem: null,
+                }
+              : {}),
             historicoStatus: {
               create: {
                 status: pedidoAtual.status,
@@ -1748,6 +1982,35 @@ export const pedidoController = {
             endereco: true,
             enderecoFiscal: true,
             historicoStatus: { orderBy: { data: 'asc' } },
+          },
+        });
+
+        const snapshotAtualTroca = montarSnapshotPedido(atualizado);
+
+        await registrarHistoricoPedido(tx, {
+          pedidoId: pedidoAtual.id,
+          tipo: 'TROCA',
+          observacao: `${obsCurta} | ${resumoLogs.join(' ; ')}`,
+          adminId,
+          snapshotAnterior: snapshotAnteriorTroca,
+          snapshotAtual: snapshotAtualTroca,
+          pedidoRefNfe: dadosNfeAntesDaTroca,
+        });
+
+        return tx.pedido.findUniqueOrThrow({
+          where: { id: pedidoAtual.id },
+          include: {
+            itens: {
+              include: {
+                produto: { include: { imagens: true } },
+                cor: true,
+                tamanho: true,
+              },
+            },
+            endereco: true,
+            enderecoFiscal: true,
+            historicoStatus: { orderBy: { data: 'asc' } },
+            historicoPedido: { orderBy: { createdAt: 'desc' } },
           },
         });
       });
@@ -1773,7 +2036,7 @@ export const pedidoController = {
                 pedidoAtualizado.numeroPedido || pedidoAtualizado.id.slice(0, 8)
               }: ${resumoLogs.join(' | ')}. Motivo: ${motivoLimpo}${
                 paymentLinkDiferenca ? ` · Link diferença: ${paymentLinkDiferenca}` : ''
-              }`.slice(0, 500),
+              }`.slice(0, 240),
             },
           });
         } catch (logErr) {
@@ -1781,22 +2044,23 @@ export const pedidoController = {
         }
       }
 
-      const envioOuEntregue = ['ENVIADO', 'ENTREGUE'].includes(String(pedidoAtualizado.status));
+      const envioOuEntregue = ['ENVIADO', 'ENTREGUE', 'EM_TROCA'].includes(
+        String(pedidoAtualizado.status)
+      );
       const baseTempoNfe =
-        (pedidoAtualizado as any).nfeDataAutorizacao ||
-        (pedidoAtualizado as any).dataEmissaoNfe ||
-        pedidoAtualizado.createdAt;
+        (pedidoAtual as any).nfeDataAutorizacao ||
+        (pedidoAtual as any).dataEmissaoNfe ||
+        pedidoAtual.createdAt;
       const dentro24h =
         !envioOuEntregue &&
         baseTempoNfe &&
         Date.now() - new Date(baseTempoNfe).getTime() <= 24 * 60 * 60 * 1000;
 
-      const orientacaoFiscal =
-        !pedidoAtualizado.blingNfeId && !pedidoAtualizado.nfeNumero
-          ? 'Pedido sem NF-e vinculada ainda; ao emitir, sairá com os itens atualizados.'
-          : dentro24h
-          ? 'Dentro das 24h e sem circulação/envio: cancele a NF-e original na Bling e emita nova NF-e com os itens atualizados.'
-          : 'Após 24h ou já enviado/entregue: emita NF-e de Devolução (entrada referenciando a chave original) para as peças devolvidas e nova NF-e de saída para as peças substitutas.';
+      const orientacaoFiscal = !tinhaNfeAnterior
+        ? 'Pedido sem NF-e vinculada ainda; ao emitir, sairá com os itens atualizados.'
+        : dentro24h
+        ? 'Dentro das 24h e sem circulação/envio: cancele a NF-e original na Bling e emita nova NF-e com os itens atualizados (NF-e anterior preservada no histórico do pedido).'
+        : 'Após 24h ou já enviado/entregue/em troca: emita NF-e de Devolução (entrada referenciando a chave original salva no histórico) para as peças devolvidas e emita a nova NF-e de saída para as peças substitutas.';
 
       let dadosFiscaisSeguros: Record<string, any> = {};
       try {
@@ -1819,6 +2083,7 @@ export const pedidoController = {
             ? String(pedidoAtualizado.blingNfeId)
             : null,
         historicoStatus: pedidoAtualizado.historicoStatus || [],
+        historicoPedido: (pedidoAtualizado.historicoPedido || []).map(formatarHistoricoPedidoItem),
         itens: pedidoAtualizado.itens.map((item: any) => ({
           id: item.id,
           produtoId: item.produtoId || item.produto?.id || null,
@@ -1850,6 +2115,15 @@ export const pedidoController = {
         orientacaoFiscal,
         acaoFiscalBling:
           acaoFiscalBling || (dentro24h ? 'CANCELAR_E_REEMITIR_NFE' : 'NFE_DEVOLUCAO_PARCIAL'),
+        nfeOriginalPreservadaNoHistorico: tinhaNfeAnterior
+          ? {
+              blingNfeId: pedidoAtual.blingNfeId ? String(pedidoAtual.blingNfeId) : null,
+              nfeNumero: pedidoAtual.nfeNumero || null,
+              chaveAcessoNfe: pedidoAtual.chaveAcessoNfe || null,
+              nfeStatus: pedidoAtual.nfeStatus || null,
+            }
+          : null,
+        liberadoParaNovaNfeSaida: deveLiberarNovaNfeSaida,
         diferenca: diferencaCalculada,
         valorEstornadoCliente: mpRefundIdGerado ? estornoSolicitado : 0,
         valorCobrarCliente: cobrancaSolicitada,
@@ -1930,6 +2204,9 @@ export const pedidoController = {
           historicoStatus: {
             orderBy: { data: 'asc' },
           },
+          historicoPedido: {
+            orderBy: { createdAt: 'desc' },
+          },
           itens: {
             include: {
               produto: {
@@ -2006,6 +2283,7 @@ export const pedidoController = {
           : undefined,
 
         historicoStatus: p.historicoStatus || [],
+        historicoPedido: (p.historicoPedido || []).map(formatarHistoricoPedidoItem),
 
         itens: (p.itens || []).map((i: any) => ({
           id: i.id,
@@ -2060,6 +2338,9 @@ export const pedidoController = {
           historicoStatus: {
             orderBy: { data: 'asc' },
           },
+          historicoPedido: {
+            orderBy: { createdAt: 'desc' },
+          },
         },
         orderBy: { createdAt: 'desc' },
       });
@@ -2068,27 +2349,28 @@ export const pedidoController = {
         return res.status(200).json([]);
       }
 
-      const pedidosFormatados = pedidos.map((p) => ({
+      const pedidosFormatados = pedidos.map((p: any) => ({
         id: p.id,
         codigoPedido:
-          (p as any).codigoPedido ||
-          ((p as any).numeroPedido ? String((p as any).numeroPedido) : p.id.slice(0, 8)),
-        tipoFaturamento: (p as any).tipoFaturamento || 'PF',
-        clienteNome: (p as any).clienteNome || '',
-        clienteNomeFantasia: (p as any).clienteNomeFantasia || '',
-        clienteCpf: (p as any).clienteCpf || '',
-        clienteIndicadorIE: (p as any).clienteIndicadorIE || null,
-        clienteInscricaoEstadual: (p as any).clienteInscricaoEstadual || null,
+          p.codigoPedido ||
+          (p.numeroPedido ? String(p.numeroPedido) : p.id.slice(0, 8)),
+        tipoFaturamento: p.tipoFaturamento || 'PF',
+        clienteNome: p.clienteNome || '',
+        clienteNomeFantasia: p.clienteNomeFantasia || '',
+        clienteCpf: p.clienteCpf || '',
+        clienteIndicadorIE: p.clienteIndicadorIE || null,
+        clienteInscricaoEstadual: p.clienteInscricaoEstadual || null,
         status: p.status,
-        total: Number((p as any).total || (p as any).valorTotal || 0),
-        valorFrete: Number((p as any).valorFrete || (p as any).freteValor || 0),
-        servicoFrete: (p as any).servicoFrete || (p as any).metodoFrete || 'Entrega Padrão',
-        codigoRastreio: (p as any).codigoRastreio || (p as any).rastreioCodigo || '',
+        total: Number(p.total || p.valorTotal || 0),
+        valorFrete: Number(p.valorFrete || p.freteValor || 0),
+        servicoFrete: p.servicoFrete || p.metodoFrete || 'Entrega Padrão',
+        codigoRastreio: p.codigoRastreio || p.rastreioCodigo || '',
         createdAt: p.createdAt,
 
         ...formatarPedidoFiscal(p),
 
-        historicoStatus: (p as any).historicoStatus || [],
+        historicoStatus: p.historicoStatus || [],
+        historicoPedido: (p.historicoPedido || []).map(formatarHistoricoPedidoItem),
 
         itens: p.itens.map((item: any) => {
           const primeiraImagem = item.produto?.imagens?.[0]?.url || '';
@@ -2137,6 +2419,9 @@ export const pedidoController = {
           historicoStatus: {
             orderBy: { data: 'asc' },
           },
+          historicoPedido: {
+            orderBy: { createdAt: 'desc' },
+          },
         },
       });
 
@@ -2147,6 +2432,7 @@ export const pedidoController = {
       return res.status(200).json({
         ...pedido,
         ...formatarPedidoFiscal(pedido),
+        historicoPedido: (pedido.historicoPedido || []).map(formatarHistoricoPedidoItem),
       });
     } catch (error) {
       console.error('Erro ao buscar pedido por ID:', error);
@@ -2159,30 +2445,52 @@ export const pedidoController = {
     try {
       const id = String(req.params.id);
       const { status, codigoRastreio, rastreioCodigo, observacao } = req.body;
+      const adminIdRequest = obterAdminIdRequest(req);
+
+      const statusNormalizado = status ? String(status).trim().toUpperCase() : undefined;
+      if (
+        statusNormalizado &&
+        !(STATUS_PEDIDO_VALIDOS as readonly string[]).includes(statusNormalizado)
+      ) {
+        return res.status(400).json({
+          message: `Status de pedido inválido: "${statusNormalizado}".`,
+        });
+      }
 
       const codigoFinal = codigoRastreio || rastreioCodigo;
 
       const pedidoExistente = await prisma.pedido.findUnique({
         where: { id },
+        include: {
+          itens: {
+            include: {
+              cor: true,
+              tamanho: true,
+              produto: true,
+            },
+          },
+        },
       });
 
       if (!pedidoExistente) {
         return res.status(404).json({ message: 'Pedido não encontrado.' });
       }
 
+      const snapshotAnterior = montarSnapshotPedido(pedidoExistente);
+
       const dataUpdate: any = {
         ...(codigoFinal && { codigoRastreio: codigoFinal }),
       };
 
-      if (status && status !== pedidoExistente.status) {
-        dataUpdate.status = status;
-        if (status === 'PAGO') {
+      if (statusNormalizado && statusNormalizado !== pedidoExistente.status) {
+        dataUpdate.status = statusNormalizado;
+        if (statusNormalizado === 'PAGO') {
           dataUpdate.expiraEm = null;
         }
         dataUpdate.historicoStatus = {
           create: {
-            status: status,
-            observacao: observacao || `Status atualizado para ${status}`,
+            status: statusNormalizado,
+            observacao: observacao || `Status atualizado para ${statusNormalizado}`,
           },
         };
       }
@@ -2208,7 +2516,26 @@ export const pedidoController = {
         },
       });
 
-      if (status === 'PAGO' && pedidoExistente.status !== 'PAGO') {
+      if (statusNormalizado && statusNormalizado !== pedidoExistente.status) {
+        await registrarHistoricoPedido(prisma, {
+          pedidoId: pedidoAtualizado.id,
+          tipo: 'ATUALIZACAO',
+          observacao:
+            observacao ||
+            `Status atualizado de ${pedidoExistente.status} para ${statusNormalizado}`,
+          adminId: adminIdRequest,
+          snapshotAnterior,
+          snapshotAtual: montarSnapshotPedido(pedidoAtualizado),
+          pedidoRefNfe: pedidoAtualizado,
+        });
+      }
+
+      const historicoPedidoLista = await prisma.pedidoHistorico.findMany({
+        where: { pedidoId: pedidoAtualizado.id },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      if (statusNormalizado === 'PAGO' && pedidoExistente.status !== 'PAGO') {
         await enfileirarNfeAssincrona(pedidoAtualizado.id, 'atualizar-status-admin');
       }
 
@@ -2243,6 +2570,7 @@ export const pedidoController = {
         ...formatarPedidoFiscal(pedidoAtualizado),
 
         historicoStatus: (pedidoAtualizado as any).historicoStatus || [],
+        historicoPedido: historicoPedidoLista.map(formatarHistoricoPedidoItem),
 
         itens: pedidoAtualizado.itens.map((item: any) => ({
           id: item.id,
@@ -2317,7 +2645,15 @@ export const pedidoController = {
 
       const pedido = await prisma.pedido.findFirst({
         where: { id: String(id), userId: Number(userIdLogado) },
-        include: { itens: true },
+        include: {
+          itens: {
+            include: {
+              cor: true,
+              tamanho: true,
+              produto: true,
+            },
+          },
+        },
       });
 
       if (!pedido) return res.status(404).json({ message: 'Pedido não encontrado.' });
@@ -2350,6 +2686,7 @@ export const pedidoController = {
       };
 
       const mpResponse = await paymentClient.create({ body: paymentBody });
+      const snapshotAnterior = montarSnapshotPedido(pedido);
 
       const pedidoAtualizado = await prisma.pedido.update({
         where: { id: pedido.id },
@@ -2367,7 +2704,25 @@ export const pedidoController = {
             },
           },
         },
-        include: { itens: true, historicoStatus: { orderBy: { data: 'asc' } } },
+        include: {
+          itens: {
+            include: {
+              cor: true,
+              tamanho: true,
+              produto: true,
+            },
+          },
+          historicoStatus: { orderBy: { data: 'asc' } },
+        },
+      });
+
+      await registrarHistoricoPedido(prisma, {
+        pedidoId: pedidoAtualizado.id,
+        tipo: 'ATUALIZACAO',
+        observacao: 'Novo código PIX gerado pelo cliente.',
+        snapshotAnterior,
+        snapshotAtual: montarSnapshotPedido(pedidoAtualizado),
+        pedidoRefNfe: pedidoAtualizado,
       });
 
       const io = getIO();

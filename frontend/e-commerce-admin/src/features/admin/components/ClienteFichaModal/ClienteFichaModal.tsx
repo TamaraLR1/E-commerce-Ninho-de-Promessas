@@ -70,6 +70,49 @@ interface HistoricoStatusPedido {
   createdAt?: string | null;
 }
 
+interface SnapshotItemResumo {
+  itemPedidoId?: string;
+  produtoId?: string | null;
+  nomeProduto?: string;
+  corNome?: string | null;
+  tamanhoNome?: string | null;
+  quantidade?: number;
+  precoUnitario?: number;
+}
+
+interface SnapshotNfeResumo {
+  blingNfeId?: string | null;
+  nfeNumero?: string | null;
+  nfeSerie?: string | null;
+  chaveAcessoNfe?: string | null;
+  nfeStatus?: string | null;
+}
+
+interface SnapshotPedidoResumo {
+  status?: string;
+  subtotal?: number;
+  valorFrete?: number;
+  valorTotal?: number;
+  codigoRastreio?: string | null;
+  nfe?: SnapshotNfeResumo | null;
+  itens?: SnapshotItemResumo[] | null;
+}
+
+interface HistoricoPedidoRegistro {
+  id: string;
+  pedidoId: string;
+  tipo: string;
+  observacao?: string | null;
+  adminId?: number | null;
+  snapshotAnterior?: SnapshotPedidoResumo | null;
+  snapshotAtual?: SnapshotPedidoResumo | null;
+  blingNfeId?: string | null;
+  nfeNumero?: string | null;
+  chaveAcessoNfe?: string | null;
+  nfeStatus?: string | null;
+  createdAt?: string | null;
+}
+
 interface PedidoCliente {
   id: string | number;
   userId?: string | number | null;
@@ -117,6 +160,7 @@ interface PedidoCliente {
   enderecoFiscal?: EnderecoCliente | null;
   itens?: ItemPedidoDetalhe[] | null;
   historicoStatus?: HistoricoStatusPedido[] | null;
+  historicoPedido?: HistoricoPedidoRegistro[] | null;
 }
 
 interface AnotacaoCrm {
@@ -225,6 +269,25 @@ const formatDateTimeBR = (raw?: string | null): string => {
     hour: '2-digit',
     minute: '2-digit',
   });
+};
+
+const formatarTipoEventoHistorico = (tipo?: string | null): string => {
+  switch (tipo) {
+    case 'CRIACAO':
+      return 'Criação do Pedido';
+    case 'TROCA':
+      return 'Troca de Itens';
+    case 'DEVOLUCAO_PARCIAL':
+      return 'Devolução Parcial';
+    case 'DEVOLUCAO_TOTAL':
+      return 'Devolução Total';
+    case 'CANCELAMENTO_PARCIAL':
+      return 'Cancelamento Parcial';
+    case 'ATUALIZACAO_NFE':
+      return 'Atualização NF-e';
+    default:
+      return toSafeText(tipo, 'Atualização');
+  }
 };
 
 export const ClienteFichaModal: React.FC<ClienteFichaModalProps> = ({
@@ -567,6 +630,41 @@ export const ClienteFichaModal: React.FC<ClienteFichaModalProps> = ({
     return <span className={`${styles.nfeBadge} ${styles.nfeNaoEmitida}`}>📄 NÃO EMITIDA</span>;
   };
 
+  const renderResumoSnapshot = (snap?: SnapshotPedidoResumo | null, titulo?: string) => {
+    if (!snap) return null;
+    const itensSnap = Array.isArray(snap.itens) ? snap.itens : [];
+    const nfeSnap = snap.nfe;
+
+    return (
+      <div className={styles.snapshotBox}>
+        {titulo && <div className={styles.snapshotTitulo}>{titulo}</div>}
+        <div className={styles.snapshotMetaLinha}>
+          <span>Status: <strong>{toSafeText(snap.status, '—')}</strong></span>
+          <span>Total: <strong>{formatBRL(snap.valorTotal ?? 0)}</strong></span>
+          {(nfeSnap?.nfeNumero || nfeSnap?.chaveAcessoNfe) && (
+            <span>
+              NF-e: <strong>{nfeSnap.nfeNumero ? `#${nfeSnap.nfeNumero}` : 'Vinculada'}</strong>
+              {nfeSnap.chaveAcessoNfe ? ` · Chave ${String(nfeSnap.chaveAcessoNfe).slice(0, 12)}...` : ''}
+            </span>
+          )}
+        </div>
+        {itensSnap.length > 0 && (
+          <ul className={styles.snapshotItensLista}>
+            {itensSnap.map((it, i) => (
+              <li key={it.itemPedidoId || i}>
+                {toSafeNumber(it.quantidade, 1)}x {toSafeText(it.nomeProduto, 'Produto')}
+                {it.corNome || it.tamanhoNome
+                  ? ` (${[it.corNome, it.tamanhoNome].filter(Boolean).join(' / ')})`
+                  : ''}{' '}
+                — {formatBRL(it.precoUnitario ?? 0)}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    );
+  };
+
   const renderModalDetalhesPedido = () => {
     if (!pedidoDetalhe || typeof document === 'undefined') return null;
 
@@ -620,6 +718,9 @@ export const ClienteFichaModal: React.FC<ClienteFichaModalProps> = ({
     const subtotalCalculado = Math.max(0, totalGeral - valorFrete);
     const historicoLista = Array.isArray(pedidoDetalhe.historicoStatus)
       ? pedidoDetalhe.historicoStatus
+      : [];
+    const historicoSnapshots = Array.isArray(pedidoDetalhe.historicoPedido)
+      ? pedidoDetalhe.historicoPedido
       : [];
 
     return createPortal(
@@ -967,6 +1068,50 @@ export const ClienteFichaModal: React.FC<ClienteFichaModalProps> = ({
             </div>
 
             <div className={styles.pedidoInfoBlock}>
+              <h4 className={styles.pedidoInfoTitle}>
+                🔄 Histórico de Alterações e Snapshots ({historicoSnapshots.length})
+              </h4>
+
+              {historicoSnapshots.length === 0 ? (
+                <p className={styles.pedidoHistoricoVazio}>
+                  Nenhum snapshot de alteração/troca registrado para este pedido ainda.
+                </p>
+              ) : (
+                <div className={styles.snapshotLista}>
+                  {historicoSnapshots.map((reg) => (
+                    <div key={reg.id} className={styles.snapshotCard}>
+                      <div className={styles.snapshotCardHeader}>
+                        <span className={styles.snapshotTipoBadge}>
+                          {formatarTipoEventoHistorico(reg.tipo)}
+                        </span>
+                        <span className={styles.pedidoHistoricoData}>
+                          {formatDateTimeBR(reg.createdAt)}
+                        </span>
+                        {(reg.nfeNumero || reg.chaveAcessoNfe) && (
+                          <span className={styles.snapshotNfeTag}>
+                            NF-e {reg.nfeNumero ? `#${reg.nfeNumero}` : ''}
+                            {reg.chaveAcessoNfe ? ` · ${String(reg.chaveAcessoNfe).slice(0, 14)}...` : ''}
+                          </span>
+                        )}
+                      </div>
+
+                      {reg.observacao && (
+                        <p className={styles.snapshotObs}>{reg.observacao}</p>
+                      )}
+
+                      <div className={styles.snapshotComparativoGrid}>
+                        {reg.snapshotAnterior &&
+                          renderResumoSnapshot(reg.snapshotAnterior, 'Antes da alteração')}
+                        {reg.snapshotAtual &&
+                          renderResumoSnapshot(reg.snapshotAtual, 'Após a alteração')}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className={styles.pedidoInfoBlock}>
               <h4 className={styles.pedidoInfoTitle}>⏱️ Histórico de Status</h4>
               {historicoLista.length > 0 ? (
                 <div className={styles.pedidoHistoricoList}>
@@ -981,7 +1126,7 @@ export const ClienteFichaModal: React.FC<ClienteFichaModalProps> = ({
                         {renderBadgeStatus(hist?.status)}
                         {obsTexto && (
                           <span className={styles.pedidoHistoricoObs}>
-                            - {obsTexto}
+- {obsTexto}
                           </span>
                         )}
                       </div>
@@ -1360,11 +1505,19 @@ export const ClienteFichaModal: React.FC<ClienteFichaModalProps> = ({
                                 ''
                               );
                               const codigoExibicao = rawId.slice(0, 8) || '—';
+                              const qtdSnapshots = Array.isArray(ped.historicoPedido)
+                                ? ped.historicoPedido.length
+                                : 0;
 
                               return (
                                 <tr key={toSafeText(ped.id, codigoExibicao)}>
                                   <td>
                                     <strong>#{codigoExibicao}</strong>
+                                    {qtdSnapshots > 0 && (
+                                      <div className={styles.fichaSubBadge}>
+                                        {qtdSnapshots} {qtdSnapshots === 1 ? 'registro' : 'registros'} no histórico
+                                      </div>
+                                    )}
                                   </td>
                                   <td>{dataStr || '—'}</td>
                                   <td>{toSafeText(ped.metodoPagamento, '—')}</td>

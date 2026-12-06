@@ -219,6 +219,7 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
   const [novasPecasTroca, setNovasPecasTroca] = useState<NovaPecaTrocaLinha[]>([
     { idLinha: 'linha-inicial', produtoId: '', variacaoId: '', quantidade: 1 },
   ]);
+  const [buscaProdutoLinha, setBuscaProdutoLinha] = useState<{ [idLinha: string]: string }>({});
   const [aplicarAjusteMpTroca, setAplicarAjusteMpTroca] = useState<boolean>(true);
   const [gerarLinkAoConfirmar, setGerarLinkAoConfirmar] = useState<boolean>(true);
   const [gerandoLinkAvulso, setGerandoLinkAvulso] = useState<boolean>(false);
@@ -252,7 +253,7 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
       mapaTroca[it.id] = {
         selecionado: idx === 0,
         quantidade: 1,
-        reporEstoque: false,
+        reporEstoque: true,
         motivoEstoque: 'Troca',
         avaliacaoObservacao: '',
       };
@@ -261,6 +262,7 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
     setNovasPecasTroca([
       { idLinha: `linha-${Date.now()}`, produtoId: '', variacaoId: '', quantidade: 1 },
     ]);
+    setBuscaProdutoLinha({});
   }, [pedido.id, pedido.status, pedido.itens]);
 
   const temNfeAutorizada = Boolean(
@@ -278,6 +280,7 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
     'PAGO',
     'ESTORNO_PARCIAL',
     'EM_SEPARACAO',
+    'EM_TROCA',
     'PAGO_APOS_EXPIRACAO',
   ].includes(String(pedido.status || ''));
 
@@ -287,17 +290,24 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
     'EM_SEPARACAO',
     'ENVIADO',
     'ENTREGUE',
+    'EM_TROCA',
     'PAGO_APOS_EXPIRACAO',
   ].includes(String(pedido.status || ''));
 
   const infoPrazoNfe = useMemo(() => {
-    const referenciaData =
-      pedido.nfeDataAutorizacao ||
-      pedido.dataEmissaoNfe ||
-      pedido.dataCriacao ||
-      pedido.createdAt;
+    const dataAutorizacaoNfe = pedido.nfeDataAutorizacao || pedido.dataEmissaoNfe || null;
+    const dataPedidoFallback = pedido.dataCriacao || pedido.createdAt || null;
 
-    const enviadoOuEntregue = ['ENVIADO', 'ENTREGUE'].includes(String(pedido.status || ''));
+    const jaTeveEnvioOuEntregaNoHistorico = Array.isArray(pedido.historicoStatus)
+      ? pedido.historicoStatus.some((h) =>
+          ['ENVIADO', 'ENTREGUE'].includes(String(h?.status || ''))
+        )
+      : false;
+
+    const enviadoOuEntregue =
+      ['ENVIADO', 'ENTREGUE'].includes(String(pedido.status || '')) ||
+      jaTeveEnvioOuEntregaNoHistorico;
+
     const estaPendenteSemNota = String(pedido.status || '') === 'PENDENTE' && !temNfeVinculada;
 
     if (estaPendenteSemNota) {
@@ -310,26 +320,44 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
       };
     }
 
-    if (!referenciaData) {
-      const podeCancelar = statusAptoParaCancelamentoFiscal && !enviadoOuEntregue;
+    if (enviadoOuEntregue) {
       return {
-        enviadoOuEntregue,
-        dentroDas24h: !enviadoOuEntregue,
-        podeCancelarNfe: podeCancelar,
+        enviadoOuEntregue: true,
+        dentroDas24h: false,
+        podeCancelarNfe: false,
         estaPendenteSemNota: false,
-        textoRestante: enviadoOuEntregue
-          ? 'Mercadoria enviada/entregue · Estorno/Devolução'
-          : 'Dentro das 24h · Conferir NF-e na Bling',
+        textoRestante: 'Mercadoria enviada/entregue · Estorno/Devolução',
+      };
+    }
+
+    // Se ainda não há NF-e autorizada/emitida, não bloqueia cancelamento por causa da data do pedido
+    if (!dataAutorizacaoNfe && !temNfeVinculada) {
+      return {
+        enviadoOuEntregue: false,
+        dentroDas24h: true,
+        podeCancelarNfe: statusAptoParaCancelamentoFiscal,
+        estaPendenteSemNota: false,
+        textoRestante: 'Sem NF-e autorizada · Cancelamento antes do envio',
+      };
+    }
+
+    const referenciaData = dataAutorizacaoNfe || dataPedidoFallback;
+    if (!referenciaData) {
+      return {
+        enviadoOuEntregue: false,
+        dentroDas24h: true,
+        podeCancelarNfe: statusAptoParaCancelamentoFiscal,
+        estaPendenteSemNota: false,
+        textoRestante: 'Dentro das 24h · Conferir NF-e na Bling',
       };
     }
 
     const inicioMs = new Date(referenciaData).getTime();
     if (Number.isNaN(inicioMs)) {
-      const podeCancelar = statusAptoParaCancelamentoFiscal && !enviadoOuEntregue;
       return {
-        enviadoOuEntregue,
-        dentroDas24h: !enviadoOuEntregue,
-        podeCancelarNfe: podeCancelar,
+        enviadoOuEntregue: false,
+        dentroDas24h: true,
+        podeCancelarNfe: statusAptoParaCancelamentoFiscal,
         estaPendenteSemNota: false,
         textoRestante: 'Conferir prazo de 24h na Bling',
       };
@@ -344,14 +372,15 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
       const totalMin = Math.floor(restanteMs / (1000 * 60));
       const horas = Math.floor(totalMin / 60);
       const minutos = totalMin % 60;
-      textoRestante = `Restam ${horas}h ${minutos}min (dentro das 24h)`;
+      textoRestante = dataAutorizacaoNfe
+        ? `Restam ${horas}h ${minutos}min da autorização da NF-e`
+        : `Restam ${horas}h ${minutos}min (dentro das 24h)`;
     }
 
-    const podeCancelarNfe =
-      statusAptoParaCancelamentoFiscal && !enviadoOuEntregue && dentroDas24h;
+    const podeCancelarNfe = statusAptoParaCancelamentoFiscal && dentroDas24h;
 
     return {
-      enviadoOuEntregue,
+      enviadoOuEntregue: false,
       dentroDas24h,
       podeCancelarNfe,
       estaPendenteSemNota: false,
@@ -509,6 +538,11 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
     setNovasPecasTroca((prev) =>
       prev.length <= 1 ? prev : prev.filter((l) => l.idLinha !== idLinha)
     );
+    setBuscaProdutoLinha((prev) => {
+      const copia = { ...prev };
+      delete copia[idLinha];
+      return copia;
+    });
   };
 
   const handleAlterarProdutoLinhaTroca = (idLinha: string, novoProdId: string) => {
@@ -526,6 +560,26 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
           : l
       )
     );
+  };
+
+  const handleBuscaProdutoLinhaChange = (idLinha: string, termo: string) => {
+    setBuscaProdutoLinha((prev) => ({ ...prev, [idLinha]: termo }));
+
+    const limpo = termo.trim().toLowerCase();
+    if (!limpo) return;
+
+    const matchExato = catalogoTroca.find(
+      (p) => p.id.toLowerCase() === limpo || p.nome.toLowerCase() === limpo
+    );
+    const matchParcial =
+      matchExato ||
+      catalogoTroca.find(
+        (p) => p.id.toLowerCase().includes(limpo) || p.nome.toLowerCase().includes(limpo)
+      );
+
+    if (matchParcial) {
+      handleAlterarProdutoLinhaTroca(idLinha, matchParcial.id);
+    }
   };
 
   const resumoTroca = useMemo(() => {
@@ -615,7 +669,10 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
     (pedido.itens || []).forEach((item) => {
       const qtdOrig = toNum(item.quantidade, 0);
       const preco = toNum(item.precoUnitario, 0);
-      const qtdOp = Math.min(qtdOrig, Math.max(0, toNum(itensState[item.id]?.quantidadeOperacao, 0)));
+      const qtdOp = Math.min(
+        qtdOrig,
+        Math.max(0, toNum(itensState[item.id]?.quantidadeOperacao, 0))
+      );
       const qtdRest = Math.max(0, qtdOrig - qtdOp);
 
       totalUnidadesOriginais += qtdOrig;
@@ -766,7 +823,16 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [painelAberto, fluxo, pedido.id, pedido.itens, itensState, incluirFreteNoEstorno, apiUrl, adminFetch]);
+  }, [
+    painelAberto,
+    fluxo,
+    pedido.id,
+    pedido.itens,
+    itensState,
+    incluirFreteNoEstorno,
+    apiUrl,
+    adminFetch,
+  ]);
 
   const handleTrocarFluxo = (novoFluxo: TipoOperacaoPosVenda) => {
     if (novoFluxo === 'CANCELAMENTO_ANTES_ENVIO' && !infoPrazoNfe.podeCancelarNfe) {
@@ -1189,10 +1255,11 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
     motivoGeral.trim().length < 15;
 
   const mostrarBotaoReemitirNfe =
-    (infoPrazoNfe.podeCancelarNfe || fluxo === 'TROCA_PECA') &&
+    fluxo !== 'TROCA_PECA' &&
+    infoPrazoNfe.podeCancelarNfe &&
     statusAptoParaCancelamentoFiscal &&
     !temNfeAutorizada &&
-    (fluxo === 'TROCA_PECA' || resumoCalculado.totalUnidadesOperacao === 0) &&
+    resumoCalculado.totalUnidadesOperacao === 0 &&
     !processando;
 
   return (
@@ -1294,7 +1361,7 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
                     const st = devolucoesTrocaState[it.id] || {
                       selecionado: false,
                       quantidade: 1,
-                      reporEstoque: false,
+                      reporEstoque: true,
                       motivoEstoque: 'Troca' as MotivoEstoquePosVenda,
                       avaliacaoObservacao: '',
                     };
@@ -1447,7 +1514,26 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
                   </div>
 
                   {novasPecasTroca.map((linha, idx) => {
+                    const termoBusca = buscaProdutoLinha[linha.idLinha] || '';
+                    const termoLimpo = termoBusca.trim().toLowerCase();
+
                     const prodObj = catalogoTroca.find((p) => p.id === linha.produtoId) || null;
+                    const produtosFiltrados = termoLimpo
+                      ? catalogoTroca.filter(
+                          (p) =>
+                            p.id === linha.produtoId ||
+                            p.nome.toLowerCase().includes(termoLimpo) ||
+                            p.id.toLowerCase().includes(termoLimpo)
+                        )
+                      : catalogoTroca;
+
+                    const opcoesSelect =
+                      produtosFiltrados.length > 0
+                        ? produtosFiltrados
+                        : prodObj
+                        ? [prodObj]
+                        : catalogoTroca;
+
                     const variacoes = prodObj?.estoques || [];
                     const varObj =
                       variacoes.find((v) => v.id === linha.variacaoId) || variacoes[0] || null;
@@ -1477,19 +1563,55 @@ export const PosVendaPedidoBox: React.FC<PosVendaPedidoBoxProps> = ({
                         </div>
 
                         <div className={styles.campoGrupo}>
-                          <label>Produto substituto</label>
+                          <label>Buscar produto substituto (nome ou ID)</label>
+                          <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                            <input
+                              type="text"
+                              placeholder="Digite o nome ou ID do produto..."
+                              value={termoBusca}
+                              onChange={(e) =>
+                                handleBuscaProdutoLinhaChange(linha.idLinha, e.target.value)
+                              }
+                              disabled={carregandoCatalogoTroca || catalogoTroca.length === 0}
+                              style={{ flex: 1 }}
+                            />
+                            {termoBusca && (
+                              <button
+                                type="button"
+                                className={styles.btnAtalhoSecundario}
+                                onClick={() =>
+                                  setBuscaProdutoLinha((prev) => ({ ...prev, [linha.idLinha]: '' }))
+                                }
+                                title="Limpar busca"
+                              >
+                                ✕
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className={styles.campoGrupo}>
+                          <label>
+                            Produto substituto{' '}
+                            {termoLimpo ? `(${produtosFiltrados.length} encontrado(s))` : ''}
+                          </label>
                           <select
                             value={prodObj?.id || ''}
                             onChange={(e) =>
                               handleAlterarProdutoLinhaTroca(linha.idLinha, e.target.value)
                             }
-                            disabled={carregandoCatalogoTroca || catalogoTroca.length === 0}
+                            disabled={carregandoCatalogoTroca || opcoesSelect.length === 0}
                           >
-                            {catalogoTroca.map((prod) => (
-                              <option key={prod.id} value={prod.id}>
-                                {prod.nome} — R$ {fmtMoney(getPrecoEfetivoCatalogo(prod))}
-                              </option>
-                            ))}
+                            {opcoesSelect.length === 0 ? (
+                              <option value="">Nenhum produto encontrado</option>
+                            ) : (
+                              opcoesSelect.map((prod) => (
+                                <option key={prod.id} value={prod.id}>
+                                  {prod.nome} (ID: {prod.id.slice(0, 8)}) — R${' '}
+                                  {fmtMoney(getPrecoEfetivoCatalogo(prod))}
+                                </option>
+                              ))
+                            )}
                           </select>
                         </div>
 

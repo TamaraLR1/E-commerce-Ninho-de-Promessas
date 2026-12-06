@@ -19,6 +19,7 @@ export function formatarPedidoFiscal(pedido: any) {
     nfeSerie: pedido.nfeSerie || null,
     chaveAcessoNfe: pedido.chaveAcessoNfe || null,
     nfeStatus: pedido.nfeStatus || null,
+    nfeDataAutorizacao: pedido.nfeDataAutorizacao || null,
     nfeLinkDanfe: pedido.nfeLinkDanfe || null,
     nfeLinkXml: pedido.nfeLinkXml || null,
     nfeErroMensagem: pedido.nfeErroMensagem || null,
@@ -107,7 +108,7 @@ export const notaFiscalController = {
         await prisma.logAtividade.create({
           data: {
             adminId,
-            acao: `Enfileirou emissão de NF-e do pedido #${pedido.numeroPedido}`,
+            acao: `Enfileirou emissão de NF-e do pedido #${pedido.numeroPedido}`.slice(0, 240),
           },
         });
       }
@@ -156,7 +157,10 @@ export const notaFiscalController = {
         await prisma.logAtividade.create({
           data: {
             adminId,
-            acao: `Enfileirou emissão de NF-e em lote (${totalEnfileirados} pedido(s))`,
+            acao: `Enfileirou emissão de NF-e em lote (${totalEnfileirados} pedido(s))`.slice(
+              0,
+              240
+            ),
           },
         });
       }
@@ -343,6 +347,7 @@ export const notaFiscalController = {
 
       const pedidoExistente = await prisma.pedido.findUnique({
         where: { id: pedidoId },
+        include: { itens: true },
       });
 
       if (!pedidoExistente) {
@@ -354,11 +359,52 @@ export const notaFiscalController = {
         data: {
           nfeStatus: 'CANCELADA',
           chaveAcessoNfe: null,
+          nfeDataAutorizacao: null,
           nfeLinkDanfe: null,
           nfeLinkXml: null,
           nfeErroMensagem: null,
         },
+        include: { itens: true },
       });
+
+      try {
+        await prisma.pedidoHistorico.create({
+          data: {
+            pedidoId: pedidoAtualizado.id,
+            tipo: 'ATUALIZACAO_NFE',
+            observacao: `NF-e ${
+              pedidoExistente.nfeNumero ? `#${pedidoExistente.nfeNumero}` : ''
+            } marcada como CANCELADA manualmente.`.slice(0, 255),
+            adminId,
+            snapshotAnterior: {
+              status: pedidoExistente.status,
+              nfeStatus: pedidoExistente.nfeStatus,
+              nfeNumero: pedidoExistente.nfeNumero,
+              chaveAcessoNfe: pedidoExistente.chaveAcessoNfe,
+              nfeDataAutorizacao: pedidoExistente.nfeDataAutorizacao || null,
+            },
+            snapshotAtual: {
+              status: pedidoAtualizado.status,
+              valorTotal: Number(pedidoAtualizado.valorTotal ?? 0),
+              nfeStatus: 'CANCELADA',
+              nfeDataAutorizacao: null,
+              itens: (pedidoAtualizado.itens || []).map((item: any) => ({
+                itemPedidoId: item.id,
+                produtoId: item.produtoId,
+                nomeProduto: item.nomeProduto,
+                quantidade: Number(item.quantidade),
+                precoUnitario: Number(item.precoUnitario),
+              })),
+            },
+            blingNfeId: pedidoExistente.blingNfeId ?? null,
+            nfeNumero: pedidoExistente.nfeNumero || null,
+            chaveAcessoNfe: null,
+            nfeStatus: 'CANCELADA',
+          },
+        });
+      } catch (histErr) {
+        console.warn('[NF-e Cancelada Manual] Aviso ao registrar histórico:', histErr);
+      }
 
       if (adminId) {
         await prisma.logAtividade.create({
@@ -368,7 +414,7 @@ export const notaFiscalController = {
               pedidoAtualizado.nfeNumero
                 ? `#${pedidoAtualizado.nfeNumero}`
                 : pedidoAtualizado.id.slice(0, 8)
-            } como CANCELADA manualmente após cancelamento na Bling`,
+            } como CANCELADA manualmente após cancelamento na Bling`.slice(0, 240),
           },
         });
       }

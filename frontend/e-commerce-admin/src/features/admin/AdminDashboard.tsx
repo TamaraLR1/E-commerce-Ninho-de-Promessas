@@ -200,6 +200,7 @@ interface Pedido {
     | 'EM_SEPARACAO'
     | 'ENVIADO'
     | 'ENTREGUE'
+    | 'EM_TROCA'
     | 'CANCELADO'
     | 'PAGO_APOS_EXPIRACAO';
   total?: number;
@@ -1178,10 +1179,10 @@ export const AdminDashboard: React.FC = () => {
     if (
       novoStatus === 'CANCELADO' &&
       pedidoAtual &&
-      ['PAGO', 'ESTORNO_PARCIAL', 'EM_SEPARACAO', 'ENVIADO', 'PAGO_APOS_EXPIRACAO'].includes(pedidoAtual.status)
+      ['PAGO', 'ESTORNO_PARCIAL', 'EM_SEPARACAO', 'ENVIADO', 'EM_TROCA', 'PAGO_APOS_EXPIRACAO'].includes(pedidoAtual.status)
     ) {
       alert(
-        'Para cancelar ou estornar pedidos já pagos ou enviados, abra "Ver Detalhes" e utilize o painel de Pós-Venda para controlar reposição de estoque, estorno e NF-e na Bling.'
+        'Para cancelar ou estornar pedidos já pagos, em troca ou enviados, abra "Ver Detalhes" e utilize o painel de Pós-Venda para controlar reposição de estoque, estorno e NF-e na Bling.'
       );
       abrirDetalhesPedido(pedidoAtual);
       return;
@@ -2374,6 +2375,8 @@ export const AdminDashboard: React.FC = () => {
         return <span className={`${styles.orderStatusBadge} ${styles.statusEnviado}`}>🚚 Enviado</span>;
       case 'ENTREGUE':
         return <span className={`${styles.orderStatusBadge} ${styles.statusEntregue}`}>✅ Entregue</span>;
+      case 'EM_TROCA':
+        return <span className={`${styles.orderStatusBadge} ${styles.statusEmTroca}`}>🔄 Em troca</span>;
       case 'CANCELADO':
         return <span className={`${styles.orderStatusBadge} ${styles.statusCancelado}`}>❌ Cancelado</span>;
       case 'PAGO_APOS_EXPIRACAO':
@@ -3042,6 +3045,7 @@ export const AdminDashboard: React.FC = () => {
                   <option value="EM_SEPARACAO">📦 Em Separação</option>
                   <option value="ENVIADO">🚚 Enviados</option>
                   <option value="ENTREGUE">✅ Entregues</option>
+                  <option value="EM_TROCA">🔄 Em troca</option>
                   <option value="CANCELADO">❌ Cancelados</option>
                 </select>
               </div>
@@ -3188,6 +3192,7 @@ export const AdminDashboard: React.FC = () => {
                                 <option value="EM_SEPARACAO">Em Separação</option>
                                 <option value="ENVIADO">Enviado</option>
                                 <option value="ENTREGUE">Entregue</option>
+                                <option value="EM_TROCA">Em troca</option>
                                 <option value="CANCELADO">Cancelado</option>
                               </select>
                             </td>
@@ -3970,7 +3975,7 @@ export const AdminDashboard: React.FC = () => {
                               {renderBadgeStatusPedido(hist.status as Pedido['status'])}
                               {hist.observacao && (
                                 <span style={{ color: '#475569', fontStyle: 'italic', overflowWrap: 'anywhere' }}>
-                                  - {hist.observacao}
+- {hist.observacao}
                                 </span>
                               )}
                             </div>
@@ -4218,7 +4223,7 @@ export const AdminDashboard: React.FC = () => {
                 {selectedColors.length > 0 && (
                   <div className={styles.colorStockConfigCard}>
                     <label className={styles.colorStockTitle}>
-                      2. Configuração de Tamanhos e Imagens por Cor
+2. Configuração de Tamanhos e Imagens por Cor
                     </label>
                     <p className={styles.colorStockSubtitle}>
                       Insira de 1 a 6 fotos para cada cor. Arraste e solte as miniaturas para alterar a ordem (a 1ª da esquerda é a Capa).
@@ -4357,7 +4362,7 @@ export const AdminDashboard: React.FC = () => {
                                         {isChecked && (!editingProductId || !itemJaExistia) && (
                                           <div className={styles.initialStockBoxGroup}>
                                             <label className={styles.initialStockLabel} style={{ color: '#dc2626', fontWeight: 'bold' }}>
-                                              - Estoque Inicial (Mínimo 1):
+- Estoque Inicial (Mínimo 1):
                                             </label>
                                             <input
                                               type="number"

@@ -19,6 +19,60 @@ const paymentClient = new mercadopago_1.Payment(client);
 const BACKEND_URL = (process.env.BACKEND_URL ||
     process.env.API_URL ||
     `http://localhost:${Number(process.env.PORT) || 3333}`).replace(/\/+$/, '');
+function montarSnapshotPedido(pedido) {
+    if (!pedido)
+        return null;
+    return {
+        status: pedido.status,
+        subtotal: Number(pedido.subtotal ?? 0),
+        valorFrete: Number(pedido.valorFrete ?? pedido.freteValor ?? 0),
+        valorTotal: Number(pedido.valorTotal ?? pedido.total ?? 0),
+        metodoPagamento: pedido.metodoPagamento || null,
+        mpPaymentId: pedido.mpPaymentId || null,
+        mpRefundId: pedido.mpRefundId || null,
+        codigoRastreio: pedido.codigoRastreio || null,
+        nfe: {
+            blingNfeId: pedido.blingNfeId !== null && pedido.blingNfeId !== undefined
+                ? String(pedido.blingNfeId)
+                : null,
+            nfeNumero: pedido.nfeNumero || null,
+            nfeSerie: pedido.nfeSerie || null,
+            chaveAcessoNfe: pedido.chaveAcessoNfe || null,
+            nfeStatus: pedido.nfeStatus || null,
+            nfeDataAutorizacao: pedido.nfeDataAutorizacao || null,
+            nfeLinkDanfe: pedido.nfeLinkDanfe || null,
+            nfeLinkXml: pedido.nfeLinkXml || null,
+        },
+        itens: (pedido.itens || []).map((item) => ({
+            itemPedidoId: item.id,
+            produtoId: item.produtoId || item.produto?.id || null,
+            nomeProduto: item.produto?.nome || item.nomeProduto || 'Produto',
+            corId: item.corId || item.cor?.id || null,
+            corNome: item.cor?.nome || item.corNome || null,
+            tamanhoId: item.tamanhoId || item.tamanho?.id || null,
+            tamanhoNome: item.tamanho?.nome || item.tamanho || null,
+            quantidade: Number(item.quantidade),
+            precoUnitario: Number(item.precoUnitario),
+        })),
+    };
+}
+async function registrarHistoricoPedido(txOrPrisma, params) {
+    const nfeRef = params.pedidoRefNfe || {};
+    return txOrPrisma.pedidoHistorico.create({
+        data: {
+            pedidoId: params.pedidoId,
+            tipo: params.tipo,
+            observacao: params.observacao ? String(params.observacao).slice(0, 255) : null,
+            adminId: params.adminId ?? null,
+            snapshotAnterior: params.snapshotAnterior ?? undefined,
+            snapshotAtual: params.snapshotAtual,
+            blingNfeId: nfeRef.blingNfeId ?? null,
+            nfeNumero: nfeRef.nfeNumero || null,
+            chaveAcessoNfe: nfeRef.chaveAcessoNfe || null,
+            nfeStatus: nfeRef.nfeStatus || null,
+        },
+    });
+}
 async function enfileirarNfeAssincrona(pedidoId, origem) {
     try {
         await (0, blingService_1.enfileirarNfeDoPedido)(pedidoId);
@@ -364,12 +418,22 @@ exports.pagamentoController = {
                     ? 'Tentativa de pagamento refeita. Status reativado para PENDENTE e estoque reservado novamente.'
                     : 'Pedido criado. Estoque reservado temporariamente.';
             const resultado = await prisma_1.prisma.$transaction(async (tx) => {
+                let snapshotAnteriorRefazer = null;
                 if (pedidoParaRefazerId) {
                     const pedidoAntigo = await tx.pedido.findUnique({
                         where: { id: String(pedidoParaRefazerId) },
-                        include: { itens: true },
+                        include: {
+                            itens: {
+                                include: {
+                                    cor: true,
+                                    tamanho: true,
+                                    produto: true,
+                                },
+                            },
+                        },
                     });
                     if (pedidoAntigo) {
+                        snapshotAnteriorRefazer = montarSnapshotPedido(pedidoAntigo);
                         if (pedidoAntigo.status === 'PAGO' || pedidoAntigo.status === 'PENDENTE') {
                             for (const itemAntigo of pedidoAntigo.itens) {
                                 if (itemAntigo.produtoId) {
@@ -465,6 +529,18 @@ exports.pagamentoController = {
                         })),
                     },
                 };
+                const includeCompletoPedido = {
+                    itens: {
+                        include: {
+                            cor: true,
+                            tamanho: true,
+                            produto: true,
+                        },
+                    },
+                    endereco: true,
+                    enderecoFiscal: true,
+                    historicoStatus: true,
+                };
                 if (pedidoParaRefazerId) {
                     pedidoFinal = await tx.pedido.update({
                         where: { id: String(pedidoParaRefazerId) },
@@ -477,7 +553,7 @@ exports.pagamentoController = {
                                 },
                             },
                         },
-                        include: { itens: true, endereco: true, enderecoFiscal: true, historicoStatus: true },
+                        include: includeCompletoPedido,
                     });
                 }
                 else {
@@ -492,9 +568,17 @@ exports.pagamentoController = {
                                 },
                             },
                         },
-                        include: { itens: true, endereco: true, enderecoFiscal: true, historicoStatus: true },
+                        include: includeCompletoPedido,
                     });
                 }
+                await registrarHistoricoPedido(tx, {
+                    pedidoId: pedidoFinal.id,
+                    tipo: pedidoParaRefazerId ? 'ATUALIZACAO' : 'CRIACAO',
+                    observacao: observacaoHistorico,
+                    snapshotAnterior: snapshotAnteriorRefazer,
+                    snapshotAtual: montarSnapshotPedido(pedidoFinal),
+                    pedidoRefNfe: pedidoFinal,
+                });
                 return pedidoFinal;
             });
             if (resultado.status === 'PAGO') {
@@ -516,7 +600,7 @@ exports.pagamentoController = {
             });
         }
         catch (error) {
-            console.error('Erro detalhado ao processar pagamento:', JSON.stringify(error, null, 2));
+            console.error('Erro detalhado ao processar pagamento:', error?.response?.data || error?.message || error);
             const msg = String(error?.message || '');
             const isBusinessError = msg.includes('Estoque insuficiente') || msg.includes('MERCADOPAGO_ACCESS_TOKEN');
             return res.status(isBusinessError ? 400 : 500).json({
@@ -540,12 +624,28 @@ exports.pagamentoController = {
                     : null;
                 let pedidoExistente = await prisma_1.prisma.pedido.findFirst({
                     where: { mpPaymentId },
-                    include: { itens: true },
+                    include: {
+                        itens: {
+                            include: {
+                                cor: true,
+                                tamanho: true,
+                                produto: true,
+                            },
+                        },
+                    },
                 });
                 if (!pedidoExistente && externalRef) {
                     pedidoExistente = await prisma_1.prisma.pedido.findUnique({
                         where: { id: externalRef },
-                        include: { itens: true },
+                        include: {
+                            itens: {
+                                include: {
+                                    cor: true,
+                                    tamanho: true,
+                                    produto: true,
+                                },
+                            },
+                        },
                     });
                 }
                 if (!pedidoExistente)
@@ -555,14 +655,13 @@ exports.pagamentoController = {
                     pedidoExistente.motivoCancelamento ||
                     valorEstornadoMp > 0 ||
                     String(pedidoExistente.status) === 'ESTORNO_PARCIAL');
-                // Se o pedido já recebeu estorno parcial ou cancelamento administrativo,
-                // o webhook payment.updated com status "approved" NÃO deve reabrir como PAGO_APOS_EXPIRACAO.
                 if (jaTeveEstornoOuCancelamentoAdmin) {
                     return;
                 }
-                // Pagamento aprovado após o pedido já ter sido cancelado/expirado automaticamente
+                const snapshotAnteriorWebhook = montarSnapshotPedido(pedidoExistente);
                 if (pedidoExistente.status === 'CANCELADO' && paymentInfo.status === 'approved') {
                     let marcouTardio = false;
+                    const obsTardio = `Pagamento ${mpPaymentId} aprovado no Mercado Pago após expiração/cancelamento do pedido.`;
                     await prisma_1.prisma.$transaction(async (tx) => {
                         const atualizado = await tx.pedido.updateMany({
                             where: {
@@ -582,9 +681,25 @@ exports.pagamentoController = {
                                 data: {
                                     pedidoId: pedidoExistente.id,
                                     status: 'PAGO_APOS_EXPIRACAO',
-                                    observacao: `Pagamento ${mpPaymentId} aprovado no Mercado Pago após expiração/cancelamento do pedido. Aguardando conferência de estoque e decisão da administradora (não emitir NF-e automaticamente).`,
+                                    observacao: `${obsTardio} Aguardando conferência de estoque e decisão da administradora (não emitir NF-e automaticamente).`,
                                 },
                             });
+                            const pedidoPos = await tx.pedido.findUnique({
+                                where: { id: pedidoExistente.id },
+                                include: {
+                                    itens: { include: { cor: true, tamanho: true, produto: true } },
+                                },
+                            });
+                            if (pedidoPos) {
+                                await registrarHistoricoPedido(tx, {
+                                    pedidoId: pedidoPos.id,
+                                    tipo: 'ATUALIZACAO',
+                                    observacao: obsTardio,
+                                    snapshotAnterior: snapshotAnteriorWebhook,
+                                    snapshotAtual: montarSnapshotPedido(pedidoPos),
+                                    pedidoRefNfe: pedidoPos,
+                                });
+                            }
                         }
                     });
                     if (marcouTardio) {
@@ -604,6 +719,7 @@ exports.pagamentoController = {
                 }
                 if (paymentInfo.status === 'approved' && pedidoExistente.status === 'PENDENTE') {
                     let foiAprovado = false;
+                    const obsAprovado = 'Pagamento aprovado via Webhook do Mercado Pago.';
                     await prisma_1.prisma.$transaction(async (tx) => {
                         const atualizado = await tx.pedido.updateMany({
                             where: {
@@ -622,9 +738,25 @@ exports.pagamentoController = {
                                 data: {
                                     pedidoId: pedidoExistente.id,
                                     status: 'PAGO',
-                                    observacao: 'Pagamento aprovado via Webhook do Mercado Pago.',
+                                    observacao: obsAprovado,
                                 },
                             });
+                            const pedidoPos = await tx.pedido.findUnique({
+                                where: { id: pedidoExistente.id },
+                                include: {
+                                    itens: { include: { cor: true, tamanho: true, produto: true } },
+                                },
+                            });
+                            if (pedidoPos) {
+                                await registrarHistoricoPedido(tx, {
+                                    pedidoId: pedidoPos.id,
+                                    tipo: 'ATUALIZACAO',
+                                    observacao: obsAprovado,
+                                    snapshotAnterior: snapshotAnteriorWebhook,
+                                    snapshotAtual: montarSnapshotPedido(pedidoPos),
+                                    pedidoRefNfe: pedidoPos,
+                                });
+                            }
                         }
                     });
                     if (foiAprovado) {
@@ -646,6 +778,7 @@ exports.pagamentoController = {
                     const novoStatus = 'RECUSADO';
                     let foiRecusado = false;
                     const detalheWebhook = String(paymentInfo.status_detail || '').trim();
+                    const obsRecusado = `Pagamento ${paymentInfo.status === 'rejected' ? 'recusado' : 'cancelado/expirado'} pelo Mercado Pago${detalheWebhook ? ` (${detalheWebhook})` : ''}.`;
                     await prisma_1.prisma.$transaction(async (tx) => {
                         const atualizado = await tx.pedido.updateMany({
                             where: {
@@ -665,7 +798,7 @@ exports.pagamentoController = {
                             data: {
                                 pedidoId: pedidoExistente.id,
                                 status: novoStatus,
-                                observacao: `Pagamento ${paymentInfo.status === 'rejected' ? 'recusado' : 'cancelado/expirado'} pelo Mercado Pago${detalheWebhook ? ` (${detalheWebhook})` : ''}.`,
+                                observacao: obsRecusado,
                             },
                         });
                         for (const item of pedidoExistente.itens) {
@@ -679,6 +812,22 @@ exports.pagamentoController = {
                                     data: { estoque: { increment: item.quantidade } },
                                 });
                             }
+                        }
+                        const pedidoPos = await tx.pedido.findUnique({
+                            where: { id: pedidoExistente.id },
+                            include: {
+                                itens: { include: { cor: true, tamanho: true, produto: true } },
+                            },
+                        });
+                        if (pedidoPos) {
+                            await registrarHistoricoPedido(tx, {
+                                pedidoId: pedidoPos.id,
+                                tipo: 'ATUALIZACAO',
+                                observacao: obsRecusado,
+                                snapshotAnterior: snapshotAnteriorWebhook,
+                                snapshotAtual: montarSnapshotPedido(pedidoPos),
+                                pedidoRefNfe: pedidoPos,
+                            });
                         }
                     });
                     if (foiRecusado) {

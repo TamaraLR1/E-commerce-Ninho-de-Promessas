@@ -328,6 +328,7 @@ enum StatusPedido {
   CANCELADO
   ENVIADO
   ENTREGUE
+  EM_TROCA
 }
 
 model Pedido {
@@ -360,14 +361,15 @@ model Pedido {
   dataCancelamento    DateTime?
 
   // Integração com Bling / NF-e
-  blingNfeId      BigInt?
-  nfeNumero       String?
-  nfeSerie        String?
-  chaveAcessoNfe  String?
-  nfeStatus       String?   // Ex: PENDENTE, AUTORIZADA, REJEITADA
-  nfeLinkDanfe    String?   @db.Text
-  nfeLinkXml      String?   @db.Text
-  nfeErroMensagem String?   @db.Text
+  blingNfeId         BigInt?
+  nfeNumero          String?
+  nfeSerie           String?
+  chaveAcessoNfe     String?
+  nfeStatus          String?   // Ex: PENDENTE, AUTORIZADA, REJEITADA
+  nfeDataAutorizacao DateTime?
+  nfeLinkDanfe       String?   @db.Text
+  nfeLinkXml         String?   @db.Text
+  nfeErroMensagem    String?   @db.Text
 
   // Controle de expiração do estoque (15 min para PIX ou 48h úteis para Cartão)
   expiraEm         DateTime?
@@ -398,6 +400,7 @@ model Pedido {
 
   // Histórico de status do pedido
   historicoStatus HistoricoStatusPedido[]
+  historicoPedido PedidoHistorico[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -506,4 +509,39 @@ model BlingToken {
   updatedAt    DateTime @updatedAt
 
   @@map("bling_tokens")
+}
+
+enum TipoEventoPedido {
+  CRIACAO
+  TROCA
+  DEVOLUCAO_PARCIAL
+  DEVOLUCAO_TOTAL
+  CANCELAMENTO_PARCIAL
+  ATUALIZACAO_NFE
+  ATUALIZACAO
+}
+
+model PedidoHistorico {
+  id       String           @id @default(uuid())
+  pedidoId String
+  pedido   Pedido           @relation(fields: [pedidoId], references: [id], onDelete: Cascade)
+
+  tipo       TipoEventoPedido @default(ATUALIZACAO)
+  observacao String?          @db.VarChar(255)
+  adminId    Int?
+
+  // Snapshot do estado ANTES da alteração e DEPOIS da alteração (itens, totais, status e NF-e)
+  snapshotAnterior Json?
+  snapshotAtual    Json
+
+  // Referência rápida da NF-e no momento do registro (facilita consulta direta no banco)
+  blingNfeId     BigInt?
+  nfeNumero      String?
+  chaveAcessoNfe String?
+  nfeStatus      String?
+
+  createdAt DateTime @default(now())
+
+  @@index([pedidoId, createdAt])
+  @@map("pedido_historico")
 }
